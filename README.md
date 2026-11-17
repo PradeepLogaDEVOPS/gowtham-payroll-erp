@@ -1,36 +1,44 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Qelanto Payroll ERP — Gowtham Enterprises
 
-## Getting Started
+Multi-client facility management and manpower payroll ERP. Firebase is the backend (Auth, Firestore, Functions, Storage, App Check, App Hosting). Timezone: **Asia/Kolkata**.
 
-First, run the development server:
+This is **Phase 1**. Payroll calculations, Excel migration, and production capacity claims are not complete. See `docs/ARCHITECTURE.md`, `docs/PHASES.md`, and `docs/BUSINESS_RULES.md`.
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+## Stack
+
+Next.js App Router, React, TypeScript, Tailwind CSS, shadcn/ui, TanStack Table, React Hook Form, Zod, Firebase.
+
+## Setup
+
+1. Copy `.env.example` to `.env.local` and paste Firebase web app keys.
+2. In Firebase Console: enable Email/Password Auth and Firestore (`asia-south1`).
+3. Create an Auth user, then a Firestore document `users/{uid}`:
+
+```json
+{
+  "uid": "<auth uid>",
+  "email": "admin@gowthamenterprises.com",
+  "displayName": "Super Admin",
+  "role": "superAdmin",
+  "assignedClientIds": [],
+  "isActive": true,
+  "mfaEnabled": false
+}
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+4. Deploy rules: `firebase deploy --only firestore:rules,firestore:indexes,storage`
+5. `npm install` and `npm run dev`
+6. Open `/login`
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+Do not put Admin SDK credentials in the Next.js app.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Scripts
 
-## Learn More
+- `npm run dev` — local app
+- `npm run build` — production build
+- `npm test` — Vitest
+- `npm run test:e2e` — Playwright (after `npx playwright install`)
 
-To learn more about Next.js, take a look at the following resources:
+## Excel source files
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Place operational Excel workbooks in a secure folder and share them before Phase 3–4. They are not in this repo yet. Import jobs will store originals in private Cloud Storage.

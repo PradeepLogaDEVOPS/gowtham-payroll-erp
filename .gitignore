@@ -32,6 +32,18 @@ yarn-error.log*
 
 # env files (can opt-in for committing if needed)
 .env*
+!.env.example
+
+# firebase
+serviceAccount*.json
+functions/lib
+.firebase
+
+# local database & storage
+storage/
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
 
 # vercel
 .vercel
