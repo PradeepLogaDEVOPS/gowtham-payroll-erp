@@ -7,7 +7,7 @@ export interface AuthenticatedUser {
   id: string;
   email: string;
   displayName: string;
-  role: 'superAdmin' | 'hrAdmin' | 'operations' | 'payrollFinance';
+  role: 'superAdmin' | 'admin' | 'hrAdmin' | 'operations' | 'payrollFinance';
   isActive: boolean;
   assignedClientIds: string[];
 }

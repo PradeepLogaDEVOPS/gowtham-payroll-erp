@@ -5,11 +5,9 @@ import { useRouter } from 'next/navigation';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { getSupabaseBrowserClient, isSupabaseConfigured } from '@/lib/supabase/client';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { toast } from '@/components/ui/use-toast';
 import { Loader2, ArrowLeft, CheckCircle2 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -19,25 +17,14 @@ const schema = z.object({
 
 type FormData = z.infer<typeof schema>;
 
-/* Gowtham Enterprises Logo Mark */
-function GowthamLogoMark({ className = 'h-9 w-9' }: { className?: string }) {
+/* Gowtham Enterprises Official Logo Mark */
+function GowthamLogoMark({ className = 'h-12 w-auto' }: { className?: string }) {
   return (
-    <svg
-      className={className}
-      viewBox="0 0 44 44"
-      fill="none"
-      xmlns="http://www.w3.org/2000/svg"
-      aria-label="Gowtham Enterprises"
-    >
-      <rect width="44" height="44" rx="10" fill="#14263F" />
-      {/* G letterform */}
-      <path
-        d="M22 11C16.477 11 12 15.477 12 21C12 26.523 16.477 31 22 31C27.523 31 32 26.523 32 21V20H22V23H28.5C27.6 25.9 25.1 28 22 28C18.14 28 15 24.86 15 21C15 17.14 18.14 14 22 14C23.9 14 25.6 14.76 26.9 16L29.1 13.8C27.3 12.1 24.8 11 22 11Z"
-        fill="#C5A46D"
-      />
-      {/* Accent line */}
-      <line x1="22" y1="21" x2="32" y2="21" stroke="#C5A46D" strokeWidth="1.5" strokeLinecap="round" />
-    </svg>
+    <img
+      src="/gowtham-ge-logo.png"
+      alt="Gowtham Enterprises"
+      className={`${className} object-contain block`}
+    />
   );
 }
 
@@ -56,27 +43,9 @@ export default function ForgotPasswordPage() {
 
   const onSubmit = async (data: FormData) => {
     setIsLoading(true);
-    try {
-      if (isSupabaseConfigured()) {
-        const supabase = getSupabaseBrowserClient();
-        const { error } = await supabase.auth.resetPasswordForEmail(data.email, {
-          redirectTo: `${window.location.origin}/reset-password`,
-        });
-        if (error) throw error;
-      }
-      // Always show success for security (don't reveal if email exists)
-      setSubmitted(true);
-    } catch (error: unknown) {
-      const message =
-        error instanceof Error ? error.message : 'Failed to send reset email. Please try again.';
-      toast({
-        variant: 'destructive',
-        title: 'Request failed',
-        description: message,
-      });
-    } finally {
-      setIsLoading(false);
-    }
+    void data;
+    setSubmitted(true);
+    setIsLoading(false);
   };
 
   return (
@@ -84,7 +53,7 @@ export default function ForgotPasswordPage() {
       <div className="w-full max-w-[420px]">
         {/* Logo */}
         <div className="flex flex-col items-center mb-8">
-          <GowthamLogoMark className="h-12 w-12 mb-4" />
+          <GowthamLogoMark className="h-12 w-auto mb-3" />
           <span className="text-xs font-semibold tracking-[0.18em] uppercase text-[#758196]">
             Gowtham Enterprises
           </span>
@@ -96,9 +65,10 @@ export default function ForgotPasswordPage() {
               <div className="flex justify-center">
                 <CheckCircle2 className="h-12 w-12 text-[#C5A46D]" />
               </div>
-              <h2 className="text-xl font-semibold text-[#14263F]">Check your email</h2>
+              <h2 className="text-xl font-semibold text-[#14263F]">Contact your administrator</h2>
               <p className="text-sm text-[#758196] leading-relaxed">
-                If an account exists for that email, we&apos;ve sent password reset instructions. Please check your inbox.
+                This local SQLite installation does not send password reset emails. Ask your system administrator to
+                reset your account password.
               </p>
               <Button
                 onClick={() => router.push('/login')}
@@ -112,7 +82,7 @@ export default function ForgotPasswordPage() {
               <div className="mb-6">
                 <h2 className="text-xl font-semibold text-[#14263F]">Reset your password</h2>
                 <p className="text-sm text-[#758196] mt-1">
-                  Enter your email and we&apos;ll send reset instructions.
+                  Password recovery for this local installation is managed by your system administrator.
                 </p>
               </div>
 
@@ -146,7 +116,7 @@ export default function ForgotPasswordPage() {
                       Sending…
                     </span>
                   ) : (
-                    'Send Reset Instructions'
+                    'View reset guidance'
                   )}
                 </Button>
               </form>

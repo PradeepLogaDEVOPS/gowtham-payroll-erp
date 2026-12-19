@@ -1,25 +1,43 @@
-import type { ReactNode } from 'react';
+import React from 'react';
 import type { LucideIcon } from 'lucide-react';
+import type { ReactNode } from 'react';
+import { cn } from '@/lib/utils';
 
-export function EmptyState({
-  icon: Icon,
-  title,
-  description,
-  action,
-}: {
+interface EmptyStateProps {
   icon: LucideIcon;
   title: string;
-  description: string;
+  description?: string;
   action?: ReactNode;
-}) {
+  className?: string;
+}
+
+export function EmptyState({ icon: Icon, title, description, action, className }: EmptyStateProps) {
   return (
-    <div className="flex flex-col items-center justify-center py-12 px-4 text-center">
-      <div className="h-12 w-12 rounded-xl bg-slate-100 flex items-center justify-center mb-4">
-        <Icon className="h-6 w-6 text-slate-400" />
+    <div
+      className={cn(
+        'flex flex-col items-center justify-center py-16 px-6 text-center rounded-xl border border-dashed',
+        className
+      )}
+      style={{ borderColor: '#E4E7EC', background: '#F5F7FA' }}
+    >
+      <div
+        className="p-4 rounded-2xl mb-4"
+        style={{ background: 'rgba(20,38,63,0.06)' }}
+      >
+        <Icon size={28} style={{ color: '#14263F', opacity: 0.4 }} />
       </div>
-      <p className="text-slate-800 font-medium">{title}</p>
-      <p className="text-slate-500 text-sm mt-1 max-w-md">{description}</p>
-      {action ? <div className="mt-4">{action}</div> : null}
+      <h3
+        className="text-base font-semibold mb-1"
+        style={{ color: '#253247' }}
+      >
+        {title}
+      </h3>
+      {description && (
+        <p className="text-sm max-w-sm" style={{ color: '#758196' }}>
+          {description}
+        </p>
+      )}
+      {action && <div className="mt-5">{action}</div>}
     </div>
   );
 }

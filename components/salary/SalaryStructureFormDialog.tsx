@@ -14,6 +14,7 @@ import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
+import { toast } from '@/components/ui/use-toast';
 import {
   Select,
   SelectContent,
@@ -74,7 +75,7 @@ interface SalaryStructureFormDialogProps {
   onSave: (
     data: Omit<SalaryStructureRecord, 'id' | 'createdAt' | 'updatedAt' | 'createdBy' | 'updatedBy' | 'version'>,
     mode: 'draft' | 'submit' | 'activate'
-  ) => Promise<void>;
+  ) => Promise<any>;
   userRole?: UserRole;
   userEmail?: string;
   defaultCompanyId?: string;
@@ -423,7 +424,7 @@ export function SalaryStructureFormDialog({
       const status =
         mode === 'activate' ? 'active' : mode === 'submit' ? 'pending_approval' : 'draft';
 
-      await onSave(
+      const response = await onSave(
         {
           companyId,
           companyName: selectedCompany?.name || 'Selected Company',
@@ -453,8 +454,19 @@ export function SalaryStructureFormDialog({
         mode
       );
 
+      if ((response as any)?.status === 409) {
+        const data = (response as any)?.data || response;
+        toast({ title: 'Duplicate Salary Structure', description: data?.error || 'An active salary structure already exists for this employee and effective date. Please deactivate the existing one first.', variant: 'destructive' });
+        return;
+      }
+
       onOpenChange(false);
     } catch (err: any) {
+      if (err?.status === 409 || err?.response?.status === 409 || err?.message?.includes('409') || err?.message?.includes('already exists')) {
+        const errorMsg = err?.data?.error || err?.response?.data?.error || err?.error || err?.message || 'An active salary structure already exists for this employee and effective date. Please deactivate the existing one first.';
+        toast({ title: 'Duplicate Salary Structure', description: errorMsg, variant: 'destructive' });
+        return;
+      }
       setFormError(err?.message || 'Failed to save salary structure');
     } finally {
       setSaving(false);

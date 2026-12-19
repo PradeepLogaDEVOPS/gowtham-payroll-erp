@@ -65,8 +65,12 @@ export class AuditRepository {
 
   async list(options?: {
     module?: string;
+    excludeModules?: string[];
+    excludeActions?: string[];
+    excludeUserEmailPatterns?: string[];
     recordId?: string;
     clientId?: string;
+    clientIds?: string[];
     limit?: number;
   }): Promise<AuditLogRow[]> {
     let sql = 'SELECT * FROM audit_logs WHERE 1=1';
@@ -77,6 +81,25 @@ export class AuditRepository {
       args.push(options.module);
     }
 
+    if (options?.excludeModules && options.excludeModules.length > 0) {
+      const placeholders = options.excludeModules.map(() => '?').join(',');
+      sql += ` AND module NOT IN (${placeholders})`;
+      args.push(...options.excludeModules);
+    }
+
+    if (options?.excludeActions && options.excludeActions.length > 0) {
+      const placeholders = options.excludeActions.map(() => '?').join(',');
+      sql += ` AND action NOT IN (${placeholders})`;
+      args.push(...options.excludeActions);
+    }
+
+    if (options?.excludeUserEmailPatterns && options.excludeUserEmailPatterns.length > 0) {
+      for (const pattern of options.excludeUserEmailPatterns) {
+        sql += ' AND LOWER(user_email) NOT LIKE LOWER(?)';
+        args.push(pattern);
+      }
+    }
+
     if (options?.recordId) {
       sql += ' AND record_id = ?';
       args.push(options.recordId);
@@ -85,6 +108,12 @@ export class AuditRepository {
     if (options?.clientId) {
       sql += ' AND client_id = ?';
       args.push(options.clientId);
+    }
+
+    if (options?.clientIds && options.clientIds.length > 0) {
+      const placeholders = options.clientIds.map(() => '?').join(',');
+      sql += ` AND client_id IN (${placeholders})`;
+      args.push(...options.clientIds);
     }
 
     sql += ' ORDER BY timestamp DESC';

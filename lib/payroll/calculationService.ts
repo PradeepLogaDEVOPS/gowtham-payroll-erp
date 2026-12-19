@@ -22,6 +22,7 @@
  * 7. Comprehensive validation without silent defaults or invented values
  */
 
+import { calculateAttendanceBonusFromPaidDays } from '@/lib/salary/rateCalculator';
 import type {
   Employee,
   SalaryStructureRecord,
@@ -38,8 +39,14 @@ import {
   validateFormula,
   extractReferencedVariables,
 } from '@/lib/salary/formulaEngine';
-import { getDaysInMonth, ATTENDANCE_STATUSES } from '@/lib/attendance/calculations';
-import { DEFAULT_COMPANY_SALARY_POLICY } from '@/lib/salary/calculations';
+import {
+  getDaysInMonth,
+  ATTENDANCE_STATUSES,
+  calculatePresentDays,
+  calculatePayableDays,
+  calculateTotalWorkingDays,
+} from '@/lib/attendance/calculations';
+import { getCompanySalaryPolicyDefaults } from '@/lib/salary/calculations';
 
 // ─────────────────────────────────────────────────────────────
 // Decimal-Safe Monetary Precision Helpers
@@ -384,7 +391,7 @@ export function calculateCentralizedPayroll(
 
   // Effective Policy
   const policy: CompanySalaryPolicy = {
-    ...DEFAULT_COMPANY_SALARY_POLICY,
+    ...getCompanySalaryPolicyDefaults(companyId),
     ...(inputPolicy || {}),
     ...(structure?.policyConfig || {}),
   };
@@ -404,6 +411,13 @@ export function calculateCentralizedPayroll(
   let absentDays = attendance.absentDays ?? 0;
   let unpaidLeaves = attendance.unpaidLeaves ?? 0;
   let holidays = attendance.holidays ?? 0;
+  let publicHolidays = (attendance as any).publicHolidays ?? (attendance as any).phDays ?? 0;
+  let nationalHolidays = (attendance as any).nationalHolidays ?? 0;
+  let festivalHolidays = (attendance as any).festivalHolidays ?? 0;
+  let compensatoryHolidays = (attendance as any).compensatoryHolidays ?? 0;
+  let compensatoryOffs = (attendance as any).compensatoryOffs ?? 0;
+  let casualLeaves = (attendance as any).casualLeaves ?? 0;
+  let purePresentDays = presentDays;
   let weeklyOffs = attendance.weeklyOffs ?? 0;
   let otHours = attendance.otHours ?? 0;
 
@@ -415,7 +429,14 @@ export function calculateCentralizedPayroll(
     let plCount = 0;
     let aCount = 0;
     let lwpCount = 0;
+    let generalLeaveCount = 0;
     let hCount = 0;
+    let phCount = 0;
+    let nhCount = 0;
+    let fhCount = 0;
+    let chdCount = 0;
+    let coCount = 0;
+    let clCount = 0;
     let woCount = 0;
     let otSum = 0;
 
@@ -440,18 +461,32 @@ export function calculateCentralizedPayroll(
         case 'HD':
           hdCount++;
           break;
+        case 'PH':
+          phCount++;
+          break;
+        case 'NH':
+          nhCount++;
+          break;
+        case 'FH':
+          fhCount++;
+          break;
+        case 'CHD':
+          chdCount++;
+          break;
+        case 'CO':
+          coCount++;
+          break;
+        case 'CL':
+          clCount++;
+          break;
         case 'PL':
         case 'SL':
-        case 'CL':
           plCount++;
           break;
         case 'H':
-        case 'PH':
-        case 'NH':
           hCount++;
           break;
         case 'WO':
-        case 'CO':
           woCount++;
           break;
         case 'A':
@@ -459,6 +494,17 @@ export function calculateCentralizedPayroll(
           break;
         case 'LWP':
           lwpCount++;
+          break;
+        case 'L':
+          if (policy.customAttendanceCodes?.['L']) {
+            const custom = policy.customAttendanceCodes['L'];
+            if (custom.isLeave && custom.payableRatio > 0) plCount += custom.payableRatio;
+            else if (custom.payableRatio >= 1) pCount += custom.payableRatio;
+            else if (custom.payableRatio > 0) hdCount += custom.payableRatio * 2;
+            else generalLeaveCount++;
+          } else {
+            generalLeaveCount++;
+          }
           break;
         default:
           if (policy.customAttendanceCodes?.[code]) {
@@ -472,10 +518,31 @@ export function calculateCentralizedPayroll(
       }
     }
 
-    presentDays = pCount;
+    if (generalLeaveCount > 0 && !policy.customAttendanceCodes?.['L']) {
+      warnings.push(
+        `General Leave (L) recorded for ${generalLeaveCount} day(s) — payroll paid/unpaid treatment requires explicit policy configuration.`
+      );
+    }
+
+    purePresentDays = pCount;
+    presentDays = calculatePresentDays({
+      presentDays: pCount,
+      compensatoryOffs: coCount,
+      casualLeaves: clCount,
+      halfDays: hdCount,
+      compensatoryHolidays: chdCount,
+      nationalHolidays: nhCount,
+      festivalHolidays: fhCount,
+    });
     halfDays = hdCount;
-    paidLeaves = plCount;
+    paidLeaves = plCount + clCount;
+    casualLeaves = clCount;
     holidays = hCount;
+    publicHolidays = phCount;
+    nationalHolidays = nhCount;
+    festivalHolidays = fhCount;
+    compensatoryHolidays = chdCount;
+    compensatoryOffs = coCount;
     weeklyOffs = woCount;
     absentDays = aCount;
     unpaidLeaves = lwpCount;
@@ -498,24 +565,47 @@ export function calculateCentralizedPayroll(
   // Company-Specific Payable Days Treatment
   const paidLeaveMult = policy.paidLeavePaid !== false ? 1.0 : 0.0;
   const holidayMult = policy.holidayPaid !== false ? 1.0 : 0.0;
-  const weeklyOffMult = policy.weeklyOffPaid !== false ? 1.0 : 0.0;
+  const weeklyOffMult = policy.weeklyOffPaid === true ? 1.0 : 0.0; // Weekly Off excluded unless explicitly configured
   const halfDayMult = policy.halfDayDeductionRatio !== undefined ? 1.0 - policy.halfDayDeductionRatio : 0.5;
 
-  const actualWorkedDays = presentDays + halfDays * 0.5;
+  const phDays = publicHolidays || holidays;
+  const nhDays = nationalHolidays;
+  const fhDays = festivalHolidays;
+  const chdDays = compensatoryHolidays;
+  const coDays = compensatoryOffs;
+  const clDays = casualLeaves;
+  const pureP = purePresentDays;
+  const actualWorkedDays = calculateTotalWorkingDays({
+    presentDays: pureP,
+    publicHolidays: phDays,
+    nationalHolidays: nhDays,
+    festivalHolidays: fhDays,
+    compensatoryHolidays: chdDays,
+    compensatoryOffs: coDays,
+    casualLeaves: clDays,
+    halfDays,
+  });
   const approvedLeaveDays = paidLeaves;
   const scheduledWorkingDays = Math.max(calendarDays - weeklyOffs, 1);
 
   // Payable days calculation
+  // FINAL PAYABLE DAYS BUSINESS RULE:
+  // Payable Days = Present Days + PH
+  // Exclude: Weekly Off (WO), Absent (A), Leave Without Pay (LWP)
   let payableDays: number;
   if (attendance.payableDays !== undefined) {
     payableDays = attendance.payableDays;
   } else {
-    payableDays =
-      presentDays +
-      halfDays * halfDayMult +
-      paidLeaves * paidLeaveMult +
-      holidays * holidayMult +
-      weeklyOffs * weeklyOffMult;
+    payableDays = calculatePayableDays({
+      presentDays: pureP,
+      publicHolidays: phDays,
+      nationalHolidays: nhDays,
+      festivalHolidays: fhDays,
+      compensatoryHolidays: chdDays,
+      compensatoryOffs: coDays,
+      casualLeaves: clDays,
+      halfDays,
+    });
   }
 
   const unpaidDays = Math.max(calendarDays - payableDays, 0);
@@ -810,12 +900,9 @@ export function calculateCentralizedPayroll(
     });
   }
 
-  // Attendance Bonus Check
-  if (
-    policy.attendanceBonus?.enabled &&
-    presentDays >= (policy.attendanceBonus.minPresentDays || 26)
-  ) {
-    const bonusAmt = policy.attendanceBonus.amount || 0;
+  // Attendance Bonus Check (Mandatory Total Paid Days rule: >=27 -> 750, 26 -> 500, <=25 -> 0)
+  if (policy.attendanceBonus?.enabled) {
+    const bonusAmt = calculateAttendanceBonusFromPaidDays(payableDays);
     if (bonusAmt > 0) {
       totalEarnedGross = addMoney(totalEarnedGross, bonusAmt);
       totalFixedGross = addMoney(totalFixedGross, bonusAmt);
@@ -826,11 +913,11 @@ export function calculateCentralizedPayroll(
         fixedAmount: bonusAmt,
         earnedAmount: bonusAmt,
         calculationType: 'fixed',
-        formula: `Bonus for full attendance (${presentDays} >= ${policy.attendanceBonus.minPresentDays} days)`,
+        formula: `Total Paid Days (${payableDays}) >= 27 ? 750 : === 26 ? 500 : 0`,
         explanation: `Attendance Bonus: ₹${bonusAmt}`,
         isAttendanceDependent: true,
       });
-      detailedExplanation.push(`Attendance Bonus of ₹${bonusAmt} qualified (${presentDays} present days).`);
+      detailedExplanation.push(`Attendance Bonus of ₹${bonusAmt} qualified (${payableDays} paid days).`);
     }
   }
 

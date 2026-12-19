@@ -10,7 +10,7 @@ import type {
   PayslipRecord,
   SalaryComponentConfig,
 } from '@/lib/types/domain';
-import { getDaysInMonth } from '@/lib/attendance/calculations';
+import { getDaysInMonth, calculatePayableDays, getEmployeeMonthEligibility } from '@/lib/attendance/calculations';
 import {
   calculateCentralizedPayroll,
   numberToIndianWords,
@@ -147,12 +147,22 @@ export function calculatePayrollForEmployee(input: EmployeePayrollInput): Employ
   const weeklyOffs = attendance.weeklyOffs || 0;
   const otHours = attendance.otHours || 0;
 
-  // Standard payable days formula:
-  // Present + Paid Leave + Holidays + Weekly Off + (Half Days * 0.5)
+  // FINAL PAYABLE DAYS BUSINESS RULE:
+  // Payable Days = Present Days + Public Holiday Days + (Half Days × 0.5)
+  // Excludes: Weekly Off (WO), Absent (A), Leave Without Pay (LWP)
+  const phDays = (attendance as any).publicHolidays || holidays;
+  const coDays = (attendance as any).compensatoryOffs || 0;
+  const clDays = (attendance as any).casualLeaves || 0;
   const calculatedPayableDays =
     attendance.payableDays !== undefined
       ? attendance.payableDays
-      : presentDays + paidLeaves + holidays + weeklyOffs + halfDays * 0.5;
+      : calculatePayableDays({
+          presentDays,
+          compensatoryOffs: coDays,
+          casualLeaves: clDays,
+          publicHolidays: phDays,
+          halfDays,
+        });
 
   const attSummary = {
     totalDays,
@@ -256,20 +266,7 @@ export function createPayrollRun(
   const company = localStore.getDoc('clientCompanies', companyId) as ClientCompany | null;
   const companyName = company ? company.name : 'Unknown Company';
 
-  // Get active employees for company
-  const empCol = localStore.getCollection('employees');
-  const allEmployees = Object.values(empCol) as Employee[];
-  const activeEmployees = allEmployees.filter(
-    (e) => e.status === 'active' && (e.currentClientId === companyId || !companyId)
-  );
-
-  // Get Policy
-  const policyCol = localStore.getCollection('companySalaryPolicies');
-  const policy = Object.values(policyCol).find((p: any) => p.companyId === companyId) as
-    | CompanySalaryPolicy
-    | undefined;
-
-  // Get daily attendance records for this month
+  // Get daily attendance records for this month first (Attendance Excel drives monthly participation)
   const dailyCol = localStore.getCollection('dailyAttendance');
   const allDaily = Object.values(dailyCol) as DailyAttendanceRecord[];
   const periodDaily = allDaily.filter(
@@ -312,12 +309,18 @@ export function createPayrollRun(
         cur.halfDays += 1;
         break;
       case 'WO':
-      case 'CO':
         cur.weeklyOffs += 1;
+        break;
+      case 'CO':
+        cur.presentDays += 1;
+        (cur as any).compensatoryOffs = ((cur as any).compensatoryOffs || 0) + 1;
+        break;
+      case 'CL':
+        cur.presentDays += 1;
+        cur.paidLeaves += 1;
         break;
       case 'PL':
       case 'SL':
-      case 'CL':
         cur.paidLeaves += 1;
         break;
       case 'H':
@@ -336,6 +339,21 @@ export function createPayrollRun(
     }
     attByEmp.set(d.employeeId, cur);
   }
+
+  // Include only employees belonging to company who appear in this month's attendance
+  const empCol = localStore.getCollection('employees');
+  const allEmployees = Object.values(empCol) as Employee[];
+  const activeEmployees = allEmployees.filter((e) => {
+    if (e.currentClientId !== companyId && companyId) return false;
+    const att = attByEmp.get(e.id);
+    return Boolean(att && att.recordedDays > 0);
+  });
+
+  // Get Policy
+  const policyCol = localStore.getCollection('companySalaryPolicies');
+  const policy = Object.values(policyCol).find((p: any) => p.companyId === companyId) as
+    | CompanySalaryPolicy
+    | undefined;
 
   const [yearStr, monthStr] = period.split('-');
   const daysInMonth = getDaysInMonth(parseInt(yearStr, 10), parseInt(monthStr, 10));

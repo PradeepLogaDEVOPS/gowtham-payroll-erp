@@ -23,6 +23,24 @@ export async function runMigrations(customClient?: Client): Promise<{
   // 1. Ensure core schema and database_migration_history table exist
   await initDatabase(client);
 
+  // Duplicate prevention indexes
+  try {
+    await client.execute(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_salary_structures_employee_period 
+      ON salary_structures(employee_id, effective_from_date) 
+      WHERE is_active = 1
+    `);
+    await client.execute(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_payroll_runs_period 
+      ON payroll_runs(client_id, payroll_period, status) 
+      WHERE status NOT IN ('cancelled')
+    `);
+    await client.execute(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_payroll_employee_details_unique
+      ON payroll_employee_details(payroll_run_id, employee_id)
+    `);
+  } catch {}
+
   await client.execute(`
     CREATE TABLE IF NOT EXISTS database_migration_history (
       id TEXT PRIMARY KEY,

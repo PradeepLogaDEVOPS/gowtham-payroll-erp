@@ -166,6 +166,10 @@ export const employeeFormSchema = z.object({
   // 32. PF No
   pfNo: z.string().max(50).optional().default(''),
 
+  // 32b. PF & ESI Applicability
+  pfApplicable: z.enum(['inherit', 'yes', 'no']).optional().default('inherit'),
+  esiApplicable: z.enum(['inherit', 'yes', 'no']).optional().default('inherit'),
+
   // 33. Present Address
   presentAddress: z.string().max(500).optional().default(''),
 

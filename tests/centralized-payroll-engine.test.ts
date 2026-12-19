@@ -877,7 +877,7 @@ describe('CENTRALIZED PAYROLL CALCULATION ENGINE - AUDIT & VERIFICATION SUITE', 
         updatedBy: 'admin@gowtham.local',
       };
 
-      // 22 present + 4 paid leave = 26 payable days
+      // 22 present + 4 paid leave (excluded per locked payable-days rule -> 22 payable days)
       const res = calculateCentralizedPayroll({
         companyId: companyPaharpur.id,
         employeeId: empPaharpur1.id,
@@ -887,8 +887,8 @@ describe('CENTRALIZED PAYROLL CALCULATION ENGINE - AUDIT & VERIFICATION SUITE', 
         policy: { ...DEFAULT_COMPANY_SALARY_POLICY, paidLeavePaid: true, standardWorkDaysPerMonth: 26 },
       });
 
-      expect(res.calculationBase.paidDays).toBe(26);
-      expect(res.earnedGross).toBe(26000);
+      expect(res.calculationBase.paidDays).toBe(22);
+      expect(res.earnedGross).toBe(22000);
     });
 
     // Case Q: Weekly Off
@@ -922,7 +922,7 @@ describe('CENTRALIZED PAYROLL CALCULATION ENGINE - AUDIT & VERIFICATION SUITE', 
         updatedBy: 'admin@gowtham.local',
       };
 
-      // 26 present + 4 weekly off = 30 payable days (30 divisor)
+      // 26 present + 4 weekly off (WO excluded per locked payable-days rule -> 26 payable days)
       const res = calculateCentralizedPayroll({
         companyId: companyPaharpur.id,
         employeeId: empPaharpur1.id,
@@ -932,8 +932,8 @@ describe('CENTRALIZED PAYROLL CALCULATION ENGINE - AUDIT & VERIFICATION SUITE', 
         policy: { ...DEFAULT_COMPANY_SALARY_POLICY, weeklyOffPaid: true, standardWorkDaysPerMonth: 30 },
       });
 
-      expect(res.calculationBase.paidDays).toBe(30);
-      expect(res.earnedGross).toBe(30000);
+      expect(res.calculationBase.paidDays).toBe(26);
+      expect(res.earnedGross).toBe(26000);
     });
 
     // Case R: Holiday
@@ -1424,6 +1424,24 @@ describe('CENTRALIZED PAYROLL CALCULATION ENGINE - AUDIT & VERIFICATION SUITE', 
       };
 
       localStore.setDoc('salaryStructures', pStruct.id, pStruct);
+      localStore.setDoc('dailyAttendance', 'att_case_z_oct', {
+        id: 'att_case_z_oct',
+        employeeId: empPaharpur1.id,
+        employeeCode: empPaharpur1.employeeCode,
+        employeeName: empPaharpur1.name,
+        companyId: companyPaharpur.id,
+        companyName: companyPaharpur.name,
+        department: 'Tech',
+        designation: 'Tech',
+        date: '2026-10-01',
+        status: 'P',
+        workingHours: 8,
+        otHours: 0,
+        createdAt: null,
+        updatedAt: null,
+        createdBy: 'admin@gowtham.local',
+        updatedBy: 'admin@gowtham.local',
+      });
 
       // Run and finalize October payroll
       const runOct = createPayrollRun(companyPaharpur.id, '2026-10');

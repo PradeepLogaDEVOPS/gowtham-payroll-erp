@@ -37,10 +37,13 @@ export type AttendanceCode =
   | 'PL'  // Paid Leave
   | 'SL'  // Sick Leave
   | 'CL'  // Casual Leave
+  | 'L'   // General Leave
   | 'H'   // Holiday
   | 'LWP' // Leave Without Pay
   | 'PH'  // Public Holiday (backward compatibility)
-  | 'NH'  // National Holiday (backward compatibility)
+  | 'NH'  // National Holiday
+  | 'FH'  // Festival Holiday
+  | 'CHD' // Compensatory Holiday (0.5 Present Day)
   | 'CO'; // Compensatory Off (backward compatibility)
 
 export interface DailyAttendanceRecord extends AuditFields {
@@ -117,14 +120,23 @@ export interface MonthlyEmployeeAttendance {
   month: number;
   year: number;
   period: string; // YYYY-MM
-  totalWorkingDays?: number; // Present + Half Days * 0.5
+  totalWorkingDays?: number; // Present + PH + NH + CO + Half Days * 0.5
+  scheduledWorkingDays?: number; // Scheduled Working Days = Total Calendar Days − Scheduled Weekly Offs
+  scheduledWeeklyOffDays?: number; // Scheduled Weekly Off Days based on work calendar
+  purePresentDays?: number; // Raw 'P' day count
   presentDays: number;
+  publicHolidays?: number; // PH (1.0 Working Day)
+  nationalHolidays?: number; // NH (1.0 Present Day)
+  festivalHolidays?: number; // FH (1.0 Present Day)
+  compensatoryHolidays?: number; // CHD (0.5 Present Day)
+  compensatoryOffs?: number; // CO (1.0 Working Day)
   absentDays: number;
   halfDays: number;
   paidLeave: number;
   sickLeave: number;
   casualLeave: number;
-  leaveDays?: number; // Combined PL + SL + CL + LWP
+  generalLeaves?: number; // L (General Leave)
+  leaveDays?: number; // Combined PL + SL + CL + LWP + L
   weeklyOff: number;
   holidays: number;
   leaveWithoutPay: number;
@@ -204,6 +216,8 @@ export interface ClientCompany extends AuditFields {
   contractEndDate: string | null;
   billingDetails: string;
   status: 'active' | 'inactive';
+  defaultPfApplicable?: 0 | 1 | null;
+  defaultEsiApplicable?: 0 | 1 | null;
   employeeCount: number;
   activeEmployeeCount: number;
 }
@@ -260,6 +274,8 @@ export interface Employee extends AuditFields {
   uan: string; // UAN No
   uanNo?: string;
   pfNo?: string | null;
+  pfApplicable?: 0 | 1 | null;
+  esiApplicable?: 0 | 1 | null;
   presentAddress?: string | null;
   permanentAddress?: string | null;
   address: string;
@@ -452,6 +468,16 @@ export interface SalaryStructureRecord {
   earnings: SalaryComponentConfig[];
   deductions: SalaryComponentConfig[];
   employerContributions: SalaryComponentConfig[];
+  basic?: number;
+  da?: number;
+  hra?: number;
+  otherAllowance?: number;
+  elWages?: number;
+  totalActualEarnings?: number;
+  ratePerDay?: number; // Separate reference daily wage rate (₹) - not part of total actual
+  rate_per_day_paise?: number;
+  incentiveRatePerHour?: number; // Separate reference hourly incentive rate (₹) - not part of total actual
+  incentive_rate_per_hour_paise?: number;
   grossSalary: number; // Sum of applicable earnings
   grossCalculationMode?: GrossCalculationMode;
   targetGross?: number;
@@ -523,6 +549,71 @@ export interface SalaryStructureKPIs {
   pendingApprovals: number;
   recentlyUpdated: number;
   totalMonthlyGross: number;
+}
+
+export type ComponentInputMethod =
+  | 'fixed_master'
+  | 'monthly_manual'
+  | 'formula'
+  | 'attendance'
+  | 'recurring'
+  | 'monthly_override';
+
+export interface SalaryComponentDefinition {
+  id: string;
+  code: string;
+  name: string;
+  category: SalaryComponentCategory;
+  inputMethod: ComponentInputMethod;
+  isOverridable: boolean;
+  description?: string;
+  formulaText?: string;
+  formulaDefinitionJson?: string;
+  formulaDefinition?: any;
+  clientScope?: string;
+  effectiveFrom?: string;
+  effectiveTo?: string;
+  formulaVersion?: number;
+  sortOrder: number;
+  isActive: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface ComponentFormulaVersionRecord {
+  id: string;
+  componentCode: string;
+  version: number;
+  formulaName: string;
+  formulaText: string;
+  formulaDefinitionJson: string;
+  formulaDefinition?: any;
+  clientScope?: string;
+  effectiveFrom?: string;
+  effectiveTo?: string;
+  changeReason?: string;
+  createdBy: string;
+  createdAt: string;
+}
+
+export interface MonthlySalaryInput {
+  id: string;
+  month: string; // YYYY-MM
+  employeeId: string;
+  employeeCode: string;
+  employeeName: string;
+  clientId: string;
+  clientName: string;
+  componentCode: string;
+  componentName: string;
+  masterAmount: number; // in INR
+  overrideAmount: number; // in INR
+  difference: number; // in INR
+  hasOverride: boolean;
+  remarks?: string;
+  createdBy?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface SalaryStructure extends AuditFields {
@@ -621,6 +712,9 @@ export interface PayslipRecord {
   netPayableWords: string;
   employerCost: number;
   status: 'draft' | 'finalized' | 'paid';
+  statusLabel?: string;
+  isDraftPreview?: boolean;
+  joiningDate?: string;
   generatedAt: string;
   generatedBy: string;
   finalizedAt?: string;
@@ -692,7 +786,8 @@ export type DashboardWidgetType =
   | 'recentActivity'
   | 'grossSalary'
   | 'totalDeductions'
-  | 'netSalary';
+  | 'netSalary'
+  | 'payslipSummary';
 
 export type DashboardWidgetSize = 'sm' | 'md' | 'lg';
 
@@ -743,25 +838,27 @@ export interface DashboardStatsDoc {
 
 export const DEFAULT_DASHBOARD_WIDGETS: DashboardWidget[] = [
   { id: 'w-clients', type: 'clientCompanies', title: 'Client Companies', order: 0, size: 'sm' },
-  { id: 'w-employees', type: 'activeEmployees', title: 'Active Employees', order: 1, size: 'sm' },
-  { id: 'w-pending', type: 'pendingPayroll', title: 'Pending Payroll Runs', order: 2, size: 'sm' },
-  { id: 'w-attendance', type: 'attendanceSummary', title: 'Attendance Summary', order: 3, size: 'sm' },
-  { id: 'w-payroll', type: 'currentPayroll', title: 'Current Period Payroll', order: 4, size: 'lg' },
-  { id: 'w-by-client', type: 'employeesByClient', title: 'Employees by Client', order: 5, size: 'md' },
-  { id: 'w-activity', type: 'recentActivity', title: 'Recent Activity', order: 6, size: 'lg' },
+  { id: 'w-employees', type: 'activeEmployees', title: 'Employee Summary', order: 1, size: 'sm' },
+  { id: 'w-attendance', type: 'attendanceSummary', title: 'Attendance Summary', order: 2, size: 'sm' },
+  { id: 'w-pending', type: 'pendingPayroll', title: 'Pending Payroll Actions', order: 3, size: 'sm' },
+  { id: 'w-payroll', type: 'currentPayroll', title: 'Payroll Overview', order: 4, size: 'lg' },
+  { id: 'w-payslips', type: 'payslipSummary', title: 'Payslip Generation Summary', order: 5, size: 'md' },
+  { id: 'w-by-client', type: 'employeesByClient', title: 'Employees by Client', order: 6, size: 'md' },
+  { id: 'w-activity', type: 'recentActivity', title: 'Recent Payroll Activity', order: 7, size: 'lg' },
 ];
 
 export const WIDGET_TYPE_OPTIONS: { type: DashboardWidgetType; label: string }[] = [
   { type: 'clientCompanies', label: 'Client companies' },
-  { type: 'activeEmployees', label: 'Active employees' },
-  { type: 'pendingPayroll', label: 'Pending payroll runs' },
+  { type: 'activeEmployees', label: 'Employee summary' },
+  { type: 'pendingPayroll', label: 'Pending payroll actions' },
   { type: 'attendanceSummary', label: 'Attendance summary' },
-  { type: 'currentPayroll', label: 'Current period payroll' },
+  { type: 'currentPayroll', label: 'Payroll overview' },
+  { type: 'payslipSummary', label: 'Payslip generation summary' },
   { type: 'grossSalary', label: 'Total gross salary' },
   { type: 'totalDeductions', label: 'Total deductions' },
   { type: 'netSalary', label: 'Total net salary' },
   { type: 'employeesByClient', label: 'Employees by client' },
-  { type: 'recentActivity', label: 'Recent activity' },
+  { type: 'recentActivity', label: 'Recent payroll activity' },
 ];
 
 // ── Import / Export Jobs ─────────────────────────────────────────

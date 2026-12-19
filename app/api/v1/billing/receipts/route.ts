@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { ContractBillingRepository } from '@/lib/db/repositories/contractBillingRepository';
-import { requireAuth, requireRole, handleApiError } from '@/lib/auth/serverAuth';
+import { requireAuth, requireRole, requireClientAccess, handleApiError } from '@/lib/auth/serverAuth';
 
 export async function POST(request: NextRequest) {
   try {
@@ -18,7 +18,15 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    requireClientAccess(user, clientId);
+
     const billingRepo = new ContractBillingRepository();
+    const invoice = await billingRepo.findInvoiceById(invoiceId);
+    if (!invoice) {
+      return NextResponse.json({ ok: false, error: 'Invoice not found' }, { status: 404 });
+    }
+    requireClientAccess(user, invoice.client_id);
+
     const receipt = await billingRepo.recordReceipt({
       invoiceId,
       clientId,

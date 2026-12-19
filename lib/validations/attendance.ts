@@ -10,10 +10,13 @@ export const ATTENDANCE_CODE_ENUM = [
   'PL',
   'SL',
   'CL',
+  'L',
   'H',
   'LWP',
   'PH',
   'NH',
+  'FH',
+  'CHD',
   'CO',
 ] as const;
 
@@ -153,6 +156,8 @@ export interface ParsedAttendanceImportRow {
   employeeName: string;
   attendanceDate: string;
   status: AttendanceCode;
+  originalStatusCode?: string;
+  suggestedCorrection?: string;
   inTime?: string;
   outTime?: string;
   isNextDay?: boolean;
@@ -163,8 +168,13 @@ export interface ParsedAttendanceImportRow {
   regularHours?: number;
   otHours: number;
   approvedOtHours?: number;
+  incentiveHours?: number;
   remarks?: string;
   matchedEmployeeId?: string;
+  matchedEmployeeCode?: string;
+  excelEmployeeCode?: string;
+  matchedBy?: 'ERP Employee ID' | 'Old Employee Code' | 'Manual Match';
+  mappingStatus?: 'Matched (ERP ID)' | 'Matched (Old Code)' | 'Manual Match' | 'Unmatched' | 'Ambiguous' | 'Cross-Company';
   matchedCompanyId?: string;
   isValid: boolean;
   errors: string[];

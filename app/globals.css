@@ -1,68 +1,157 @@
+/* ── Google Fonts ── */
+@import url('https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700&display=swap');
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 @layer base {
   :root {
-    --background: 210 40% 98%;
-    --foreground: 222.2 47.4% 11.2%;
+    /* ── Gowtham Enterprises Brand Palette ── */
+    --brand-navy:        20 38 63;        /* #14263F  */
+    --brand-gold:        197 164 109;     /* #C5A46D  */
+    --brand-white:       255 255 255;     /* #FFFFFF  */
+    --brand-surface:     248 250 252;     /* #F8FAFC  */
+    --brand-text:        15 23 42;        /* #0F172A  */
+    --brand-text-muted:  100 116 139;     /* #64748B  */
+    --brand-border:      226 232 240;     /* #E2E8F0  */
 
-    --card: 0 0% 100%;
-    --card-foreground: 222.2 47.4% 11.2%;
+    /* ── shadcn/ui tokens mapped to brand ── */
+    --background:        210 40% 98%;
+    --foreground:        222 47% 11%;
 
-    --popover: 0 0% 100%;
-    --popover-foreground: 222.2 47.4% 11.2%;
+    --card:              0 0% 100%;
+    --card-foreground:   214 47% 21%;
 
-    --primary: 222 47% 11%;
-    --primary-foreground: 210 40% 98%;
+    --popover:           0 0% 100%;
+    --popover-foreground:214 47% 21%;
 
-    --secondary: 210 40% 96.1%;
-    --secondary-foreground: 222.2 47.4% 11.2%;
+    --primary:           214 52% 16%;    /* #14263F */
+    --primary-foreground:0 0% 100%;
 
-    --muted: 210 40% 96.1%;
-    --muted-foreground: 215.4 16.3% 46.9%;
+    --secondary:         210 20% 95%;
+    --secondary-foreground:214 47% 21%;
 
-    --accent: 210 40% 96.1%;
-    --accent-foreground: 222.2 47.4% 11.2%;
+    --muted:             210 20% 96%;
+    --muted-foreground:  215 15% 52%;
 
-    --destructive: 0 84.2% 60.2%;
-    --destructive-foreground: 210 40% 98%;
+    --accent:            36 40% 60%;     /* #C5A46D */
+    --accent-foreground: 0 0% 100%;
 
-    --border: 214.3 31.8% 91.4%;
-    --input: 214.3 31.8% 91.4%;
-    --ring: 222 47% 11%;
+    --destructive:       0 72% 51%;
+    --destructive-foreground:0 0% 100%;
 
-    --radius: 0.5rem;
+    --border:            214 20% 90%;
+    --input:             214 20% 90%;
+    --ring:              214 52% 16%;
+
+    --radius:            0.5rem;
+
+    /* ── Status colors ── */
+    --success:           142 71% 45%;
+    --warning:           38 92% 50%;
+    --info:              199 89% 48%;
   }
 
   * {
     border-color: hsl(var(--border));
   }
+
+  html {
+    font-family: 'Manrope', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
   body {
     background-color: hsl(var(--background));
     color: hsl(var(--foreground));
+    font-family: 'Manrope', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   }
 }
 
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-::-webkit-scrollbar-track {
-  background: transparent;
-}
+/* ── Enterprise Scrollbar ── */
+::-webkit-scrollbar { width: 5px; height: 5px; }
+::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb {
-  background: hsl(var(--border));
+  background: rgba(var(--brand-navy), 0.15);
   border-radius: 3px;
 }
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(var(--brand-navy), 0.3);
+}
 
+/* ── Focus rings ── */
+:focus-visible {
+  outline: 2px solid rgb(var(--brand-navy));
+  outline-offset: 2px;
+}
+
+/* ── Print ── */
 @media print {
-  .no-print {
+  @page {
+    size: A4 landscape;
+    margin: 8mm 6mm 10mm 6mm;
+  }
+
+  /* Hide UI navigation, sidebars, buttons, tabs, indicators */
+  .no-print,
+  aside,
+  header,
+  nav,
+  footer,
+  button,
+  [role="tablist"],
+  .print\:hidden {
     display: none !important;
+  }
+
+  body, html {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    font-size: 8pt !important;
+    line-height: 1.25 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  main {
+    max-width: 100% !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  /* Repeat table headers on every page */
+  thead {
+    display: table-header-group !important;
+  }
+
+  tfoot {
+    display: table-footer-group !important;
+  }
+
+  tr {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+  }
+
+  table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+    page-break-inside: auto !important;
+  }
+
+  th, td {
+    border: 1px solid #cbd5e1 !important;
+    position: static !important;
   }
 }
 
-/* Disable Next.js dev indicator portal & badges */
+/* ── Suppress Next.js dev indicator ── */
 nextjs-portal,
 [data-nextjs-dev-tools-button],
 [data-next-dev-indicator],
@@ -70,4 +159,145 @@ nextjs-portal,
   display: none !important;
   visibility: hidden !important;
   pointer-events: none !important;
+}
+
+/* ── Smooth transitions ── */
+*, *::before, *::after {
+  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* ── Badge utility variants ── */
+@layer components {
+  .badge-success {
+    @apply bg-emerald-50 text-emerald-800 border border-emerald-200;
+  }
+  .badge-warning {
+    @apply bg-amber-50 text-amber-800 border border-amber-200;
+  }
+  .badge-info {
+    @apply bg-sky-50 text-sky-800 border border-sky-200;
+  }
+  .badge-destructive {
+    @apply bg-red-50 text-red-700 border border-red-200;
+  }
+}
+
+/* ── Enterprise table ── */
+@layer components {
+  .enterprise-table thead tr {
+    @apply bg-slate-50/80 border-b border-slate-200;
+  }
+  .enterprise-table thead th {
+    @apply text-xs font-semibold text-slate-500 uppercase tracking-wide px-4 py-3;
+  }
+  .enterprise-table tbody tr {
+    @apply border-b border-slate-100 hover:bg-slate-50/60 transition-colors duration-100;
+  }
+  .enterprise-table tbody td {
+    @apply px-4 py-3 text-sm text-slate-700;
+  }
+}
+
+/* ── Stat card ── */
+@layer components {
+  .stat-card {
+    @apply bg-white border border-slate-200 rounded-xl p-5 shadow-sm;
+  }
+  .stat-card-value {
+    @apply text-2xl font-bold text-[#14263F] leading-tight;
+  }
+  .stat-card-label {
+    @apply text-xs font-semibold text-slate-500 uppercase tracking-wide;
+  }
+}
+
+/* ── Gold accent line (top of sidebar) ── */
+.gold-accent-line {
+  background: linear-gradient(90deg, #C5A46D 0%, rgba(197,164,109,0.3) 100%);
+  height: 2px;
+  width: 100%;
+}
+
+/* ── Sidebar nav active state ── */
+.nav-active {
+  background: rgba(197, 164, 109, 0.12) !important;
+  color: #C5A46D !important;
+  border-left: 2px solid #C5A46D;
+}
+
+/* ── Monospace for financial data ── */
+.font-finance {
+  font-family: 'JetBrains Mono', 'Courier New', monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Isolated Payslip Print Styles (A4 Portrait) ── */
+.payslip-print-root {
+  display: none;
+}
+
+@page {
+  size: A4 portrait;
+  margin: 8mm;
+}
+
+@media print {
+  html,
+  body {
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  body.printing-payslip > *:not(#payslip-print-root) {
+    display: none !important;
+  }
+
+  body.printing-payslip #payslip-print-root {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+
+  .payslip-print-sheet {
+    display: flex;
+    flex-direction: column;
+    gap: 3mm;
+    width: 100% !important;
+    max-width: 100% !important;
+    page-break-after: always;
+    break-after: page;
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+
+  .payslip-print-sheet:last-child {
+    page-break-after: auto;
+    break-after: auto;
+  }
+
+  .payslip-sheet-divider {
+    border-top: 1px dashed #cbd5e1;
+    width: 100%;
+    margin: 0;
+  }
+
+  .payslip-print-page {
+    width: 100% !important;
+    max-width: 100% !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+
+  .payslip-no-break {
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
 }

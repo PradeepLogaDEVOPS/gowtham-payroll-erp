@@ -25,6 +25,11 @@ const ImportDialog = dynamic(
   () => import('@/components/employees/ImportDialog').then((mod) => mod.ImportDialog),
   { ssr: false }
 );
+const BulkApplicabilityModal = dynamic(
+  () => import('@/components/employees/BulkApplicabilityModal').then((mod) => mod.BulkApplicabilityModal),
+  { ssr: false }
+);
+import { resolveEmployeeStatutoryApplicability } from '@/lib/payroll/applicability';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -71,6 +76,7 @@ import {
   maskEsi,
 } from '@/lib/security/masking';
 import { toast } from '@/components/ui/use-toast';
+import { showEmployeeSuccessToast } from '@/components/employees/employeeToast';
 
 const DEFAULT_VISIBLE_COLUMNS: VisibilityState = {
   slNo: true,
@@ -82,6 +88,7 @@ const DEFAULT_VISIBLE_COLUMNS: VisibilityState = {
   workLocation: true,
   mobile: true,
   status: true,
+  pfEsiApplicability: true,
   actualGrossSalary: true,
   actions: true,
 
@@ -117,7 +124,10 @@ const DEFAULT_VISIBLE_COLUMNS: VisibilityState = {
 export default function EmployeesPage() {
   const [clientFilter, setClientFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<RecordStatus | 'all'>('all');
+  const [departmentFilter, setDepartmentFilter] = useState<string>('all');
   const [search, setSearch] = useState('');
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [bulkAppOpen, setBulkAppOpen] = useState(false);
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>(DEFAULT_VISIBLE_COLUMNS);
 
   const [formOpen, setFormOpen] = useState(false);
@@ -129,16 +139,30 @@ export default function EmployeesPage() {
 
   const { clients, loading: clientsLoading } = useClients();
 
-  const { employees, loading, hasMore, totalCount, loadMore, refresh } = useEmployees({
+  const { employees, loading, error, hasMore, totalCount, loadMore, refresh } = useEmployees({
     clientId: clientFilter,
     status: statusFilter,
     search,
+    pageSize: 50,
+    sortBy: 'code',
   });
 
+  const departments = useMemo(() => {
+    const set = new Set<string>();
+    for (const e of employees) {
+      if (e.department) set.add(e.department);
+    }
+    return Array.from(set).sort();
+  }, [employees]);
+
   const filtered = useMemo(() => {
-    if (!search.trim()) return employees;
+    let list = employees;
+    if (departmentFilter !== 'all') {
+      list = list.filter((e) => e.department === departmentFilter);
+    }
+    if (!search.trim()) return list;
     const q = search.toLowerCase();
-    return employees.filter(
+    return list.filter(
       (e) =>
         e.name?.toLowerCase().includes(q) ||
         e.employeeCode?.toLowerCase().includes(q) ||
@@ -149,7 +173,31 @@ export default function EmployeesPage() {
         e.pan?.toLowerCase().includes(q) ||
         e.aadharCard?.includes(q)
     );
-  }, [employees, search]);
+  }, [employees, departmentFilter, search]);
+
+  const clientById = useMemo(() => new Map(clients.map((c) => [c.id, c])), [clients]);
+  const selectedEmployees = useMemo(
+    () => filtered.filter((e) => selectedIds.has(e.id)),
+    [filtered, selectedIds]
+  );
+  const allFilteredSelected = filtered.length > 0 && filtered.every((e) => selectedIds.has(e.id));
+
+  const toggleSelectAllFiltered = (checked: boolean) => {
+    if (checked) {
+      setSelectedIds(new Set(filtered.map((e) => e.id)));
+    } else {
+      setSelectedIds(new Set());
+    }
+  };
+
+  const toggleSelectRow = (empId: string, checked: boolean) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(empId);
+      else next.delete(empId);
+      return next;
+    });
+  };
 
   async function handleExport() {
     if (filtered.length === 0) {
@@ -159,13 +207,24 @@ export default function EmployeesPage() {
     try {
       const { exportEmployeesToExcel } = await import('@/lib/excel/employeeImport');
       const date = new Date().toISOString().split('T')[0];
+      const clientMap = new Map(clients.map((c) => [c.id, c]));
+      const exportRows = filtered.map((e) => {
+        const c = clientMap.get(e.currentClientId);
+        return {
+          ...e,
+          clientCode: c?.code || '',
+          currentClientName: e.currentClientName || c?.name || '',
+        };
+      });
+      const selectedClientObj = clientFilter !== 'all' ? clientMap.get(clientFilter) : undefined;
+      const clientSuffix = selectedClientObj ? `_${selectedClientObj.code}` : '';
       await exportEmployeesToExcel(
-        filtered as unknown as Array<Record<string, unknown>>,
-        `Gowtham_Enterprises_Employee_Master_${date}.xlsx`
+        exportRows as unknown as Array<Record<string, unknown>>,
+        `Gowtham_Enterprises_Employee_Master${clientSuffix}_${date}.xlsx`
       );
-      toast({
+      showEmployeeSuccessToast({
         title: 'Export successful',
-        description: `Exported ${filtered.length} employees with all 36 master columns.`,
+        description: `Exported ${filtered.length} employees with all 37 master columns.`,
       });
     } catch (err) {
       toast({
@@ -178,6 +237,23 @@ export default function EmployeesPage() {
 
   const columns: ColumnDef<Employee>[] = useMemo(
     () => [
+      {
+        id: 'select',
+        header: () => (
+          <Checkbox
+            checked={allFilteredSelected}
+            onCheckedChange={(v) => toggleSelectAllFiltered(Boolean(v))}
+            aria-label="Select all filtered employees"
+          />
+        ),
+        cell: ({ row }) => (
+          <Checkbox
+            checked={selectedIds.has(row.original.id)}
+            onCheckedChange={(v) => toggleSelectRow(row.original.id, Boolean(v))}
+            aria-label={`Select ${row.original.employeeCode}`}
+          />
+        ),
+      },
       // 1. Sl No
       {
         id: 'slNo',
@@ -193,18 +269,30 @@ export default function EmployeesPage() {
       {
         id: 'employeeCode',
         accessorKey: 'employeeCode',
-        header: 'Employee ID',
+        header: 'ERP Employee ID',
+        sortingFn: (rowA, rowB) => {
+          const a = String(rowA.original.employeeCode || rowA.original.employeeId || '').trim().toUpperCase();
+          const b = String(rowB.original.employeeCode || rowB.original.employeeId || '').trim().toUpperCase();
+          const mA = a.match(/^(.*?)(\d+)$/);
+          const mB = b.match(/^(.*?)(\d+)$/);
+          if (mA && mB) {
+            const p = mA[1].localeCompare(mB[1]);
+            if (p !== 0) return p;
+            return parseInt(mA[2], 10) - parseInt(mB[2], 10);
+          }
+          return a.localeCompare(b);
+        },
         cell: ({ row }) => (
           <span className="font-mono text-xs bg-slate-100 font-semibold px-2 py-0.5 rounded text-slate-800">
             {row.original.employeeCode || row.original.employeeId}
           </span>
         ),
       },
-      // 3. OLD CODE
+      // 3. Client / Legacy Code
       {
         id: 'oldCode',
         accessorKey: 'oldCode',
-        header: 'OLD CODE',
+        header: 'Client ID (Legacy)',
         cell: ({ row }) => (
           <span className="font-mono text-xs text-slate-500">
             {row.original.oldCode || '—'}
@@ -219,7 +307,8 @@ export default function EmployeesPage() {
         cell: ({ row }) => (
           <Link
             href={`/employees/${row.original.id}`}
-            className="font-semibold text-slate-900 hover:text-blue-700 hover:underline transition-colors"
+            className="font-semibold hover:underline transition-colors"
+            style={{ color: '#14263F' }}
           >
             {row.original.name}
           </Link>
@@ -315,18 +404,17 @@ export default function EmployeesPage() {
         header: 'Status',
         cell: ({ row }) => {
           const s = row.original.status;
-          const variant =
-            s === 'active'
-              ? 'success'
-              : s === 'resigned'
-              ? 'warning'
-              : s === 'relieved'
-              ? 'info'
-              : 'secondary';
+          const map: Record<string, string> = {
+            active: 'bg-emerald-50 text-emerald-700 border border-emerald-200',
+            resigned: 'bg-amber-50 text-amber-700 border border-amber-200',
+            relieved: 'bg-sky-50 text-sky-700 border border-sky-200',
+            inactive: 'bg-slate-50 text-slate-500 border border-slate-200',
+          };
+          const cls = map[s] || 'bg-slate-50 text-slate-500 border border-slate-200';
           return (
-            <Badge variant={variant as any} className="capitalize text-[11px]">
+            <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold capitalize ${cls}`}>
               {s}
-            </Badge>
+            </span>
           );
         },
       },
@@ -338,7 +426,7 @@ export default function EmployeesPage() {
         cell: ({ row }) => {
           const val = row.original.actualGrossSalary;
           return (
-            <span className="font-mono text-xs font-semibold text-slate-900">
+            <span className="font-mono text-xs font-bold" style={{ color: '#14263F' }}>
               {val ? `₹${Number(val).toLocaleString('en-IN')}` : '—'}
             </span>
           );
@@ -533,6 +621,38 @@ export default function EmployeesPage() {
           </span>
         ),
       },
+      {
+        id: 'pfEsiApplicability',
+        header: 'PF / ESI',
+        cell: ({ row }) => {
+          const comp = clientById.get(row.original.currentClientId);
+          const resolved = resolveEmployeeStatutoryApplicability({
+            employeePfApplicable: row.original.pfApplicable,
+            employeeEsiApplicable: row.original.esiApplicable,
+            companyDefaultPfApplicable: comp?.defaultPfApplicable ?? null,
+            companyDefaultEsiApplicable: comp?.defaultEsiApplicable ?? null,
+          });
+          const pill = (lbl: string, val: boolean | null) => (
+            <span
+              className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-medium border ${
+                val === null
+                  ? 'bg-amber-50 text-amber-800 border-amber-200'
+                  : val
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  : 'bg-slate-100 text-slate-600 border-slate-200'
+              }`}
+            >
+              {lbl}: {val === null ? 'Unconf' : val ? 'Yes' : 'No'}
+            </span>
+          );
+          return (
+            <div className="flex items-center gap-1 whitespace-nowrap">
+              {pill('PF', resolved.pfApplicable)}
+              {pill('ESI', resolved.esiApplicable)}
+            </div>
+          );
+        },
+      },
       // Actions
       {
         id: 'actions',
@@ -600,7 +720,7 @@ export default function EmployeesPage() {
         },
       },
     ],
-    []
+    [allFilteredSelected, selectedIds, clientById]
   );
 
   const columnLabels: Record<string, string> = {
@@ -636,6 +756,7 @@ export default function EmployeesPage() {
     esiNumber: '30. ESI No',
     uan: '31. UAN No',
     pfNo: '32. PF No',
+    pfEsiApplicability: 'PF / ESI Applicability',
     presentAddress: '33. Present Address',
     permanentAddress: '34. Permanent Address',
     reportingHead: '35. Reporting Head',
@@ -655,14 +776,16 @@ export default function EmployeesPage() {
     <div className="space-y-6">
       <PageHeader
         title="Employee Master Management"
-        description="Complete 36-field workforce repository across all facility deployments"
+        description="Complete 36-field employee repository across all client deployments"
+        icon={Users}
         actions={
           <div className="flex items-center gap-2 flex-wrap">
             <Button
               variant="outline"
               size="sm"
               onClick={handleExport}
-              className="text-xs"
+              className="h-9 px-4 text-xs font-medium rounded-lg"
+              style={{ borderColor: '#E4E7EC', color: '#253247' }}
               title="Export all 36 fields to Excel"
             >
               <Download className="h-3.5 w-3.5 mr-1.5" />
@@ -672,7 +795,8 @@ export default function EmployeesPage() {
               variant="outline"
               size="sm"
               onClick={() => setImportOpen(true)}
-              className="text-xs"
+              className="h-9 px-4 text-xs font-medium rounded-lg"
+              style={{ borderColor: '#E4E7EC', color: '#253247' }}
             >
               <Upload className="h-3.5 w-3.5 mr-1.5" />
               Import Excel
@@ -682,7 +806,8 @@ export default function EmployeesPage() {
                 setEditingEmployee(null);
                 setFormOpen(true);
               }}
-              className="bg-slate-900 hover:bg-slate-800 text-xs"
+              className="h-9 px-4 text-xs font-semibold rounded-lg shadow-sm"
+              style={{ background: '#14263F', color: '#FFFFFF' }}
             >
               <Plus className="h-4 w-4 mr-1.5" />
               Add Employee
@@ -691,6 +816,12 @@ export default function EmployeesPage() {
         }
       />
 
+      {error && (
+        <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+          Employee data could not be loaded: {error}
+        </div>
+      )}
+
       {/* Filter and Control Toolbar */}
       <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
         <div className="flex flex-col sm:flex-row gap-3 flex-1 flex-wrap">
@@ -698,11 +829,12 @@ export default function EmployeesPage() {
             placeholder="Search by ID, Name, OLD CODE, Mobile, PAN, Aadhaar…"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="sm:max-w-xs h-9 text-xs"
+            className="sm:max-w-xs h-9 text-xs rounded-lg border"
+            style={{ borderColor: '#E4E7EC' }}
           />
 
           <Select value={clientFilter} onValueChange={setClientFilter}>
-            <SelectTrigger className="sm:w-56 h-9 text-xs">
+            <SelectTrigger className="sm:w-56 h-9 text-xs rounded-lg border" style={{ borderColor: '#E4E7EC' }}>
               <SelectValue placeholder="Company / Client" />
             </SelectTrigger>
             <SelectContent>
@@ -719,7 +851,7 @@ export default function EmployeesPage() {
             value={statusFilter}
             onValueChange={(v) => setStatusFilter(v as typeof statusFilter)}
           >
-            <SelectTrigger className="sm:w-36 h-9 text-xs">
+            <SelectTrigger className="sm:w-36 h-9 text-xs rounded-lg border" style={{ borderColor: '#E4E7EC' }}>
               <SelectValue placeholder="Status" />
             </SelectTrigger>
             <SelectContent>
@@ -730,12 +862,29 @@ export default function EmployeesPage() {
               <SelectItem value="relieved" className="text-xs">Relieved</SelectItem>
             </SelectContent>
           </Select>
+
+          <Select value={departmentFilter} onValueChange={setDepartmentFilter}>
+            <SelectTrigger className="sm:w-44 h-9 text-xs rounded-lg border" style={{ borderColor: '#E4E7EC' }}>
+              <SelectValue placeholder="Department" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all" className="text-xs">All Departments</SelectItem>
+              {departments.map((d) => (
+                <SelectItem key={d} value={d} className="text-xs">{d}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
 
         {/* Column Visibility Controls */}
         <Popover>
           <PopoverTrigger asChild>
-            <Button variant="outline" size="sm" className="h-9 text-xs gap-1.5 shrink-0">
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-9 text-xs gap-1.5 shrink-0 rounded-lg border"
+              style={{ borderColor: '#E4E7EC', color: '#253247' }}
+            >
               <SlidersHorizontal className="h-3.5 w-3.5" />
               Columns (36)
             </Button>
@@ -787,6 +936,27 @@ export default function EmployeesPage() {
         </Popover>
       </div>
 
+      {selectedEmployees.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-xs">
+          <span className="font-medium text-slate-800">
+            <strong>{selectedEmployees.length}</strong> employee(s) selected
+          </span>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" size="sm" className="h-8 text-xs" onClick={() => setSelectedIds(new Set())}>
+              Clear Selection
+            </Button>
+            <Button
+              size="sm"
+              className="h-8 text-xs"
+              style={{ background: '#14263F', color: '#FFFFFF' }}
+              onClick={() => setBulkAppOpen(true)}
+            >
+              Bulk Update PF / ESI Applicability
+            </Button>
+          </div>
+        </div>
+      )}
+
       {/* Table view */}
       {!loading && filtered.length === 0 && !search && clientFilter === 'all' && statusFilter === 'all' ? (
         <EmptyState
@@ -799,7 +969,8 @@ export default function EmployeesPage() {
                 setEditingEmployee(null);
                 setFormOpen(true);
               }}
-              className="bg-slate-900 hover:bg-slate-800 text-xs"
+              className="h-9 px-4 text-xs font-semibold rounded-lg shadow-sm"
+              style={{ background: '#14263F', color: '#FFFFFF' }}
             >
               <Plus className="h-4 w-4 mr-1.5" />
               Add Employee
@@ -828,7 +999,18 @@ export default function EmployeesPage() {
           onOpenChange={setFormOpen}
           employee={editingEmployee}
           clients={clients}
-          onSaved={refresh}
+          defaultClientId={clientFilter !== 'all' ? clientFilter : undefined}
+          onSaved={(savedEmp, isEdit) => {
+            if (!isEdit && savedEmp) {
+              if (clientFilter !== 'all' && savedEmp.current_client_id && clientFilter !== savedEmp.current_client_id) {
+                setClientFilter(savedEmp.current_client_id);
+              }
+              if (statusFilter !== 'all' && savedEmp.status && statusFilter !== savedEmp.status) {
+                setStatusFilter('all');
+              }
+            }
+            refresh();
+          }}
         />
       )}
 
@@ -861,7 +1043,22 @@ export default function EmployeesPage() {
           open={importOpen}
           onOpenChange={setImportOpen}
           clients={clients}
+          defaultClientId={clientFilter !== 'all' ? clientFilter : undefined}
           onImported={refresh}
+        />
+      )}
+
+      {bulkAppOpen && (
+        <BulkApplicabilityModal
+          open={bulkAppOpen}
+          onOpenChange={setBulkAppOpen}
+          selectedEmployees={selectedEmployees}
+          clients={clients}
+          expectedClientId={clientFilter}
+          onSaved={() => {
+            setSelectedIds(new Set());
+            refresh();
+          }}
         />
       )}
     </div>

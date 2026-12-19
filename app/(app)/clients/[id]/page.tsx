@@ -4,7 +4,6 @@ import { useState, useEffect } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { type ColumnDef } from '@tanstack/react-table';
-import { getSupabaseBrowserClient } from '@/lib/supabase/client';
 import type { ClientCompany, Employee, PayrollRun } from '@/lib/types/domain';
 import { ClientFormDialog } from '@/components/clients/ClientFormDialog';
 import { ClientStatusDialog } from '@/components/clients/ClientStatusDialog';
@@ -58,14 +57,14 @@ export default function ClientDetailPage() {
   const [statusDialogOpen, setStatusDialogOpen] = useState(false);
   const [targetStatus, setTargetStatus] = useState<'active' | 'inactive'>('inactive');
 
-  async function loadClient() {
+  async function loadClient(signal?: AbortSignal) {
     setLoadingClient(true);
     try {
-      const res = await fetch(`/api/v1/clients?id=${encodeURIComponent(id)}`);
-      if (res.ok) {
+      const res = await fetch(`/api/v1/clients?id=${encodeURIComponent(id)}`, { signal });
+      if (res.ok && !signal?.aborted) {
         const json = await res.json();
         const found = json.client || json.clients?.find((c: any) => c.id === id);
-        if (found) {
+        if (found && !signal?.aborted) {
           setClient({
             id: found.id,
             name: found.name,
@@ -79,6 +78,8 @@ export default function ClientDetailPage() {
             contractStartDate: found.contract_start_date || found.contractStartDate,
             contractEndDate: found.contract_end_date || found.contractEndDate,
             billingDetails: found.billing_details || found.billingDetails,
+            activeEmployeeCount: found.active_employee_count ?? found.activeEmployeeCount ?? 0,
+            totalEmployeeCount: found.employee_count ?? found.totalEmployeeCount ?? 0,
             status: found.status,
             createdAt: found.created_at || found.createdAt,
             updatedAt: found.updated_at || found.updatedAt,
@@ -86,21 +87,27 @@ export default function ClientDetailPage() {
           return;
         }
       }
-      router.replace('/clients');
-    } catch {
-      router.replace('/clients');
+      if (!signal?.aborted) {
+        router.replace('/clients');
+      }
+    } catch (err: any) {
+      if (err?.name !== 'AbortError' && !signal?.aborted) {
+        router.replace('/clients');
+      }
     } finally {
-      setLoadingClient(false);
+      if (!signal?.aborted) {
+        setLoadingClient(false);
+      }
     }
   }
 
-  async function loadEmployees() {
+  async function loadEmployees(signal?: AbortSignal) {
     setLoadingEmployees(true);
     try {
-      const res = await fetch(`/api/v1/employees?clientId=${encodeURIComponent(id)}&status=all&limit=200`);
-      if (res.ok) {
+      const res = await fetch(`/api/v1/employees?clientId=${encodeURIComponent(id)}&status=all&limit=200`, { signal });
+      if (res.ok && !signal?.aborted) {
         const json = await res.json();
-        if (json.ok && Array.isArray(json.employees)) {
+        if (json.ok && Array.isArray(json.employees) && !signal?.aborted) {
           setEmployees(
             json.employees.map((r: any) => ({
               id: r.id,
@@ -118,49 +125,57 @@ export default function ClientDetailPage() {
           return;
         }
       }
-      setEmployees([]);
-    } catch {
-      setEmployees([]);
+      if (!signal?.aborted) {
+        setEmployees([]);
+      }
+    } catch (err: any) {
+      if (err?.name !== 'AbortError' && !signal?.aborted) {
+        setEmployees([]);
+      }
     } finally {
-      setLoadingEmployees(false);
+      if (!signal?.aborted) {
+        setLoadingEmployees(false);
+      }
     }
   }
 
-  async function loadPayroll() {
+  async function loadPayroll(signal?: AbortSignal) {
     try {
-      const supabase = getSupabaseBrowserClient();
-      const { data } = await supabase
-        .from('payroll_runs')
-        .select('*')
-        .eq('client_id', id)
-        .order('created_at', { ascending: false })
-        .limit(12);
+      const res = await fetch(`/api/v1/payroll/runs?clientId=${encodeURIComponent(id)}`, { signal });
+      const json = await res.json().catch(() => null);
+      if (signal?.aborted) return;
+      if (!res.ok || !json?.ok || !Array.isArray(json.runs)) {
+        throw new Error(json?.error || `Unable to load payroll history (${res.status})`);
+      }
 
-      if (data && data.length > 0) {
+      if (!signal?.aborted) {
         setPayrollRuns(
-          data.map((r: any) => ({
+          json.runs.slice(0, 12).map((r: any) => ({
             id: r.id,
             payrollPeriod: r.payroll_period,
             clientId: r.client_id,
             status: r.status,
-            totalGross: (r.total_gross_paise || 0) / 100,
-            totalNetPayable: (r.total_net_payable_paise || 0) / 100,
+            totalGross: r.total_gross_paise || 0,
+            totalNetPayable: r.total_net_payable_paise || 0,
             employeeCount: r.employee_count || 0,
             createdAt: r.created_at,
           } as unknown as PayrollRun))
         );
-      } else {
+      }
+    } catch (error: any) {
+      if (error?.name !== 'AbortError' && !signal?.aborted) {
+        console.error('Unable to load client payroll history:', error);
         setPayrollRuns([]);
       }
-    } catch {
-      setPayrollRuns([]);
     }
   }
 
   useEffect(() => {
-    loadClient();
-    loadEmployees();
-    loadPayroll();
+    const controller = new AbortController();
+    loadClient(controller.signal);
+    loadEmployees(controller.signal);
+    loadPayroll(controller.signal);
+    return () => controller.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
@@ -375,7 +390,7 @@ export default function ClientDetailPage() {
         {/* Employees */}
         <TabsContent value="employees" className="mt-4 space-y-4">
           <div className="flex justify-between items-center">
-            <p className="text-xs text-slate-500 font-medium">Workforce assigned to {client.name} ({employees.length} employees)</p>
+            <p className="text-xs text-slate-500 font-medium">Employees assigned to {client.name} ({employees.length} employees)</p>
             <Button
               size="sm"
               className="bg-slate-900 hover:bg-slate-800 text-xs"
@@ -389,7 +404,7 @@ export default function ClientDetailPage() {
             columns={employeeColumns}
             data={employees}
             loading={loadingEmployees}
-            emptyMessage="No employees assigned to this client yet. Click 'Add Employee' to onboard workforce."
+            emptyMessage="No employees assigned to this client yet. Click 'Add Employee' to onboard employees."
           />
         </TabsContent>
 

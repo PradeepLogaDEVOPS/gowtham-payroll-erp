@@ -1,17 +1,26 @@
 'use client';
 
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { getSupabaseBrowserClient, isSupabaseConfigured } from '@/lib/supabase/client';
 import type { Employee, RecordStatus } from '@/lib/types/domain';
+import { invalidateDashboardStatsCache } from '@/lib/dashboard/cache';
+import { invalidateClientsCache } from '@/lib/hooks/useClients';
+import { useAuth } from '@/lib/hooks/useAuth';
 
 const PAGE_SIZE = 25;
-const EMP_CACHE_TTL_MS = 20000; // 20s cache
+const EMP_CACHE_TTL_MS = 5 * 60 * 1000; // 5m cache (invalidated immediately on mutations)
 
 const employeesCache = new Map<string, { data: Employee[]; total: number; timestamp: number }>();
 const inFlightRequests = new Map<string, Promise<{ data: Employee[]; total: number }>>();
 
 export function invalidateEmployeesCache() {
   employeesCache.clear();
+  inFlightRequests.clear();
+  invalidateClientsCache();
+  invalidateDashboardStatsCache();
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('erp:dashboard-invalidate'));
+    window.dispatchEvent(new CustomEvent('erp:employees-invalidate'));
+  }
 }
 
 interface UseEmployeesOptions {
@@ -19,6 +28,9 @@ interface UseEmployeesOptions {
   status?: RecordStatus | 'all';
   pageSize?: number;
   search?: string;
+  fields?: 'summary' | 'full';
+  sortBy?: 'code' | 'recent';
+  enabled?: boolean;
 }
 
 interface UseEmployeesReturn {
@@ -69,6 +81,18 @@ function mapRowToEmployee(r: any): Employee {
     uan: r.uan || '',
     uanNo: r.uan || r.uanNo || undefined,
     pfNo: r.pf_number || r.pfNo || null,
+    pfApplicable:
+      r.pf_applicable !== undefined
+        ? r.pf_applicable
+        : r.pfApplicable !== undefined
+        ? r.pfApplicable
+        : null,
+    esiApplicable:
+      r.esi_applicable !== undefined
+        ? r.esi_applicable
+        : r.esiApplicable !== undefined
+        ? r.esiApplicable
+        : null,
     presentAddress: r.present_address || r.presentAddress || null,
     permanentAddress: r.permanent_address || r.permanentAddress || null,
     address: r.present_address || r.permanent_address || r.address || '',
@@ -90,12 +114,36 @@ function mapRowToEmployee(r: any): Employee {
   };
 }
 
+/**
+ * Append incoming employee rows while deduplicating by stable database `id`.
+ */
+export function mergeUniqueEmployeesById(
+  existing: Employee[],
+  incoming: Employee[]
+): Employee[] {
+  if (incoming.length === 0) return existing;
+  const seenIds = new Set(existing.map((e) => e.id));
+  const uniqueIncoming = incoming.filter((e) => {
+    if (seenIds.has(e.id)) return false;
+    seenIds.add(e.id);
+    return true;
+  });
+  if (uniqueIncoming.length === 0) return existing;
+  return [...existing, ...uniqueIncoming];
+}
+
 export function useEmployees({
   clientId = 'all',
   status = 'active',
   pageSize = PAGE_SIZE,
   search = '',
+  fields = 'full',
+  sortBy = 'code',
+  enabled = true,
 }: UseEmployeesOptions = {}): UseEmployeesReturn {
+  const { userDoc } = useAuth();
+  const userId = userDoc?.uid || 'anon';
+
   // Debounce search by 250ms to avoid firing queries on every rapid keystroke
   const [debouncedSearch, setDebouncedSearch] = useState(search);
 
@@ -106,9 +154,17 @@ export function useEmployees({
     return () => clearTimeout(timer);
   }, [search]);
 
-  const cacheKey = `emp_${clientId}_${status}_${pageSize}_${debouncedSearch}`;
+  const cacheKey = `emp_${userId}_${clientId}_${status}_${pageSize}_${debouncedSearch}_${fields}_${sortBy}`;
+  const latestCacheKeyRef = useRef(cacheKey);
+  latestCacheKeyRef.current = cacheKey;
   const getCachedEntry = () => {
-    return employeesCache.get(`${cacheKey}_off_0`) || employeesCache.get(cacheKey);
+    if (userId === 'anon') return undefined;
+    const entry =
+      employeesCache.get(`${cacheKey}_off_0_lim_${pageSize}`) ||
+      employeesCache.get(cacheKey);
+    if (!entry) return undefined;
+    if (Date.now() - entry.timestamp >= EMP_CACHE_TTL_MS) return undefined;
+    return entry;
   };
 
   const [employees, setEmployees] = useState<Employee[]>(() => {
@@ -120,130 +176,91 @@ export function useEmployees({
     return !cached;
   });
   const [error, setError] = useState<string | null>(null);
-  const [hasMore, setHasMore] = useState(false);
+  const [hasMore, setHasMore] = useState(() => {
+    const cached = getCachedEntry();
+    return cached ? cached.total > cached.data.length : false;
+  });
   const [totalCount, setTotalCount] = useState<number | undefined>(() => {
     const cached = getCachedEntry();
     return cached ? cached.total : undefined;
   });
   const [refreshKey, setRefreshKey] = useState(0);
-  const offsetRef = useRef(0);
+  const offsetRef = useRef(employees.length);
+  const employeesRef = useRef<Employee[]>(employees);
+  employeesRef.current = employees;
+  const preserveScrollYRef = useRef<number | null>(null);
+  const preserveLimitRef = useRef<number | null>(null);
+  const prevCacheKeyRef = useRef(cacheKey);
+  const prevUserIdRef = useRef(userId);
+
+  useEffect(() => {
+    if (prevUserIdRef.current !== userId) {
+      prevUserIdRef.current = userId;
+      employeesCache.clear();
+      inFlightRequests.clear();
+      offsetRef.current = 0;
+    }
+  }, [userId]);
 
   const load = useCallback(
-    async (isLoadMore = false, bypassCache = false) => {
+    async (isLoadMore = false, bypassCache = false, signal?: AbortSignal) => {
       const currentOffset = isLoadMore ? offsetRef.current : 0;
-      const key = `${cacheKey}_off_${currentOffset}`;
+      const effectiveLimit =
+        !isLoadMore && preserveLimitRef.current
+          ? preserveLimitRef.current
+          : pageSize;
+      const key = `${cacheKey}_off_${currentOffset}_lim_${effectiveLimit}`;
 
+      const reqKey = cacheKey;
       if (!isLoadMore && !bypassCache) {
         const cached = employeesCache.get(key);
         if (cached && Date.now() - cached.timestamp < EMP_CACHE_TTL_MS) {
-          setEmployees(cached.data);
-          setTotalCount(cached.total);
-          setHasMore(cached.total > cached.data.length);
-          setLoading(false);
+          if (!signal?.aborted && latestCacheKeyRef.current === reqKey) {
+            setEmployees(cached.data);
+            offsetRef.current = cached.data.length;
+            setTotalCount(cached.total);
+            setHasMore(cached.total > cached.data.length);
+            setLoading(false);
+          }
           return;
         }
       }
 
-      setLoading(true);
+      const isInPlaceRefresh =
+        !isLoadMore &&
+        employeesRef.current.length > 0 &&
+        (bypassCache || !employeesCache.has(key));
+      if (!isLoadMore && !isInPlaceRefresh && latestCacheKeyRef.current === reqKey) {
+        setEmployees([]);
+        setTotalCount(undefined);
+      }
+      if (!isInPlaceRefresh) {
+        setLoading(true);
+      }
       setError(null);
 
-      let fetchPromise = inFlightRequests.get(key);
-      if (!fetchPromise || bypassCache) {
+      let fetchPromise = bypassCache ? undefined : inFlightRequests.get(key);
+      if (!fetchPromise) {
         fetchPromise = (async () => {
-          // 1. Fast path: High-speed server-side REST API with SQL indexes (<4ms)
-          try {
-            const params = new URLSearchParams();
-            if (clientId !== 'all') params.set('clientId', clientId);
-            if (status !== 'all') params.set('status', status);
-            if (debouncedSearch && debouncedSearch.trim()) params.set('search', debouncedSearch.trim());
-            params.set('limit', String(pageSize));
-            params.set('offset', String(currentOffset));
+          const params = new URLSearchParams();
+          if (clientId !== 'all') params.set('clientId', clientId);
+          if (status !== 'all') params.set('status', status);
+          if (debouncedSearch.trim()) params.set('search', debouncedSearch.trim());
+          if (fields === 'summary') params.set('fields', 'summary');
+          if (sortBy === 'recent') params.set('sortBy', 'recent');
+          params.set('limit', String(effectiveLimit));
+          params.set('offset', String(currentOffset));
 
-            const res = await fetch(`/api/v1/employees?${params.toString()}`);
-            if (res.ok) {
-              const json = await res.json();
-              if (json.ok && Array.isArray(json.employees)) {
-                // If SQLite returned 0 records and no filters, check if browser has localStore data to auto-sync
-                if (json.employees.length === 0 && currentOffset === 0 && clientId === 'all' && !debouncedSearch) {
-                  try {
-                    const { localStore } = await import('@/lib/local/store');
-                    const localDocs = localStore.getCollection('employees');
-                    const localList = Object.values(localDocs || {}).filter(Boolean);
-                    if (localList.length > 0) {
-                      // Fire-and-forget sync of local data to SQLite
-                      fetch('/api/v1/employees/bulk', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ employees: localList }),
-                      }).catch(() => {});
-
-                      return {
-                        data: localList.map(mapRowToEmployee),
-                        total: localList.length,
-                      };
-                    }
-                  } catch {
-                    // localStore unavailable
-                  }
-                }
-
-                return {
-                  data: json.employees.map(mapRowToEmployee),
-                  total: json.total || 0,
-                };
-              }
-            } else {
-              const errJson = await res.json().catch(() => null);
-              if (errJson?.error) {
-                console.warn('API error from /api/v1/employees:', errJson.error);
-              }
-            }
-          } catch (fetchErr) {
-            console.warn('Error querying /api/v1/employees:', fetchErr);
+          const res = await fetch(`/api/v1/employees?${params.toString()}`);
+          const json = await res.json().catch(() => null);
+          if (!res.ok || !json?.ok || !Array.isArray(json.employees)) {
+            throw new Error(json?.error || `Unable to load employees (${res.status})`);
           }
 
-          // 2. Direct Supabase query fallback (only if configured)
-          if (isSupabaseConfigured()) {
-            const supabase = getSupabaseBrowserClient();
-            let query = supabase
-              .from('employees')
-              .select('*', { count: 'exact' })
-              .order('name')
-              .range(currentOffset, currentOffset + pageSize - 1);
-
-            if (status !== 'all') {
-              query = query.eq('status', status);
-            }
-            if (clientId !== 'all') {
-              query = query.eq('current_client_id', clientId);
-            }
-            if (debouncedSearch && debouncedSearch.trim()) {
-              query = query.ilike('name', `%${debouncedSearch.trim()}%`);
-            }
-
-            const { data, count, error: supError } = await query;
-            if (supError) throw supError;
-
-            return {
-              data: (data || []).map(mapRowToEmployee),
-              total: count || 0,
-            };
-          }
-
-          // 3. Fallback to localStore
-          try {
-            const { localStore } = await import('@/lib/local/store');
-            const localDocs = localStore.getCollection('employees');
-            const localList = Object.values(localDocs || {}).filter(Boolean);
-            if (localList.length > 0) {
-              return {
-                data: localList.map(mapRowToEmployee),
-                total: localList.length,
-              };
-            }
-          } catch {}
-
-          return { data: [], total: 0 };
+          return {
+            data: json.employees.map(mapRowToEmployee),
+            total: json.total || 0,
+          };
         })();
 
         inFlightRequests.set(key, fetchPromise);
@@ -251,6 +268,7 @@ export function useEmployees({
 
       try {
         const { data: results, total } = await fetchPromise;
+        if (signal?.aborted || latestCacheKeyRef.current !== reqKey) return;
         if (!isLoadMore) {
           const entry = { data: results, total, timestamp: Date.now() };
           employeesCache.set(key, entry);
@@ -258,39 +276,91 @@ export function useEmployees({
         }
 
         if (isLoadMore) {
-          setEmployees((prev) => [...prev, ...results]);
+          setEmployees((prev) => mergeUniqueEmployeesById(prev, results));
         } else {
           setEmployees(results);
         }
         offsetRef.current = currentOffset + results.length;
         setTotalCount(total);
         setHasMore(currentOffset + results.length < total);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to load employees');
+        preserveLimitRef.current = null;
+
+        if (preserveScrollYRef.current !== null && typeof window !== 'undefined') {
+          const targetY = preserveScrollYRef.current;
+          preserveScrollYRef.current = null;
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              window.scrollTo({ top: targetY, behavior: 'auto' });
+            });
+          });
+        }
+      } catch (err: any) {
+        if (err?.name !== 'AbortError' && !signal?.aborted && latestCacheKeyRef.current === reqKey) {
+          setError(err instanceof Error ? err.message : 'Failed to load employees');
+        }
       } finally {
-        inFlightRequests.delete(key);
-        setLoading(false);
+        if (inFlightRequests.get(key) === fetchPromise) {
+          inFlightRequests.delete(key);
+        }
+        if (!signal?.aborted && latestCacheKeyRef.current === reqKey) {
+          setLoading(false);
+        }
       }
     },
-    [clientId, status, pageSize, debouncedSearch, cacheKey]
+    [clientId, status, pageSize, debouncedSearch, fields, sortBy, cacheKey]
   );
 
   useEffect(() => {
+    if (!enabled) return;
+    const filterChanged = prevCacheKeyRef.current !== cacheKey;
+    prevCacheKeyRef.current = cacheKey;
+    if (filterChanged) {
+      preserveLimitRef.current = null;
+      preserveScrollYRef.current = null;
+      employeesRef.current = [];
+      setEmployees([]);
+      setTotalCount(undefined);
+    }
+
+    const controller = new AbortController();
     offsetRef.current = 0;
-    load(false, true);
+    load(false, refreshKey > 0 && !filterChanged, controller.signal);
+    const onInvalidate = () => {
+      if (typeof window !== 'undefined' && preserveScrollYRef.current === null) {
+        preserveScrollYRef.current = window.scrollY;
+      }
+      preserveLimitRef.current = Math.max(pageSize, employeesRef.current.length);
+      employeesCache.clear();
+      inFlightRequests.clear();
+      offsetRef.current = 0;
+      setRefreshKey((k) => k + 1);
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('erp:employees-invalidate', onInvalidate);
+    }
+    return () => {
+      controller.abort();
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('erp:employees-invalidate', onInvalidate);
+      }
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status, clientId, pageSize, debouncedSearch, refreshKey]);
+  }, [userId, status, clientId, pageSize, debouncedSearch, sortBy, refreshKey, enabled]);
 
   const loadMore = useCallback(() => {
     if (!loading && hasMore) load(true);
   }, [loading, hasMore, load]);
 
   const refresh = useCallback(() => {
+    if (typeof window !== 'undefined') {
+      preserveScrollYRef.current = window.scrollY;
+    }
+    preserveLimitRef.current = Math.max(pageSize, employeesRef.current.length);
     employeesCache.clear();
     inFlightRequests.clear();
     offsetRef.current = 0;
     setRefreshKey((k) => k + 1);
-  }, []);
+  }, [pageSize]);
 
   return { employees, loading, error, hasMore, totalCount, loadMore, refresh };
 }

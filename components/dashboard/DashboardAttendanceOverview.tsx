@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
@@ -37,12 +37,14 @@ import { useEmployees } from '@/lib/hooks/useEmployees';
 import { useAttendance } from '@/lib/hooks/useAttendance';
 import {
   calculateMonthlyAttendance,
-  calculateMonthlyAttendanceOverview,
   calculateCompanySummaries,
+  type MonthlyAttendanceOverviewKPIs,
 } from '@/lib/attendance/calculations';
 import dynamic from 'next/dynamic';
 import type { KPICategory } from '@/components/attendance/KPIFilteredEmployeesModal';
 import { toast } from '@/components/ui/use-toast';
+
+import type { AttendanceOverviewStats } from '@/lib/dashboard/cache';
 
 const KPIFilteredEmployeesModal = dynamic(
   () => import('@/components/attendance/KPIFilteredEmployeesModal').then((mod) => mod.KPIFilteredEmployeesModal),
@@ -54,17 +56,38 @@ const MONTH_NAMES = [
   'July', 'August', 'September', 'October', 'November', 'December',
 ];
 
-export function DashboardAttendanceOverview() {
+export interface DashboardAttendanceOverviewProps {
+  selectedCompanyId?: string;
+  selectedYear?: number;
+  selectedMonth?: number;
+  attendanceStats?: AttendanceOverviewStats;
+  onCompanyChange?: (companyId: string) => void;
+  onMonthChange?: (month: number) => void;
+  onYearChange?: (year: number) => void;
+}
+
+export function DashboardAttendanceOverview({
+  selectedCompanyId: propCompanyId,
+  selectedYear: propYear,
+  selectedMonth: propMonth,
+  attendanceStats,
+  onCompanyChange,
+  onMonthChange,
+  onYearChange,
+}: DashboardAttendanceOverviewProps = {}) {
   const router = useRouter();
   const { clients } = useClients();
   const { employees, loading: empLoading } = useEmployees({ status: 'all', pageSize: 1000 });
   const { dailyRecords, loading: attLoading } = useAttendance();
 
-  // Selected Month & Year (defaults to current date or October/November 2026)
-  const now = new Date();
-  const [selectedYear, setSelectedYear] = useState<number>(2026);
-  const [selectedMonth, setSelectedMonth] = useState<number>(11); // November 2026
-  const [selectedCompanyId, setSelectedCompanyId] = useState<string>('all');
+  // Selected Month & Year (defaults to November 2026 or current date)
+  const [internalYear, setInternalYear] = useState<number>(2026);
+  const [internalMonth, setInternalMonth] = useState<number>(11);
+  const [internalCompanyId, setInternalCompanyId] = useState<string>('all');
+
+  const selectedYear = propYear !== undefined ? propYear : internalYear;
+  const selectedMonth = propMonth !== undefined ? propMonth : internalMonth;
+  const selectedCompanyId = propCompanyId !== undefined ? propCompanyId : internalCompanyId;
 
   // Interactive KPI Modal State
   const [kpiModalCategory, setKpiModalCategory] = useState<KPICategory | null>(null);
@@ -86,15 +109,79 @@ export function DashboardAttendanceOverview() {
     );
   }, [scopedEmployees, dailyRecords, selectedYear, selectedMonth]);
 
-  // 3. Calculate 100% unified Monthly Attendance Overview KPIs
+  // 3. Server-aggregated Monthly Attendance Overview KPIs (scales to 10,000+ employees; cleared on filter change)
+  const [serverOverviewKpis, setServerOverviewKpis] = useState<MonthlyAttendanceOverviewKPIs | null>(null);
+  const overviewPeriod = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}`;
+
+  useEffect(() => {
+    if (attendanceStats) return;
+    const controller = new AbortController();
+    setServerOverviewKpis(null);
+    const params = new URLSearchParams({
+      view: 'overview',
+      month: overviewPeriod,
+    });
+    if (selectedCompanyId && selectedCompanyId !== 'all') {
+      params.set('clientId', selectedCompanyId);
+    }
+    fetch(`/api/v1/attendance/summary?${params.toString()}`, { signal: controller.signal })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!controller.signal.aborted && data?.ok && data.overviewKpis) {
+          setServerOverviewKpis(data.overviewKpis);
+        }
+      })
+      .catch((err) => {
+        if (err?.name !== 'AbortError') {
+          console.error('Failed to fetch overview KPIs:', err);
+        }
+      });
+    return () => controller.abort();
+  }, [attendanceStats, overviewPeriod, selectedCompanyId]);
+
   const overviewKPIs = useMemo(() => {
-    return calculateMonthlyAttendanceOverview(
-      monthlyData,
-      selectedYear,
-      selectedMonth,
-      selectedCompanyId
-    );
-  }, [monthlyData, selectedYear, selectedMonth, selectedCompanyId]);
+    if (attendanceStats) {
+      return attendanceStats;
+    }
+    if (serverOverviewKpis) {
+      return serverOverviewKpis;
+    }
+    return {
+      year: selectedYear,
+      month: selectedMonth,
+      period: overviewPeriod,
+      totalActiveEmployees: 0,
+      totalEligibleEmployees: 0,
+      employeesWithAttendance: 0,
+      employeesWithZeroAttendance: 0,
+      totalCompanies: selectedCompanyId !== 'all' ? 1 : 0,
+      presentDays: 0,
+      absentDays: 0,
+      halfDays: 0,
+      weeklyOffDays: 0,
+      paidLeaveDays: 0,
+      sickLeaveDays: 0,
+      casualLeaveDays: 0,
+      holidayDays: 0,
+      leaveWithoutPayDays: 0,
+      totalLeaveDays: 0,
+      unmarkedDays: 0,
+      totalWorkingDays: 0,
+      totalPayableDays: 0,
+      totalOtHours: 0,
+      attendancePercentage: 0,
+      employeesWithPresent: 0,
+      employeesWithAbsent: 0,
+      employeesWithHalfDay: 0,
+      employeesWithWeeklyOff: 0,
+      employeesWithPaidLeave: 0,
+      employeesWithSickLeave: 0,
+      employeesWithCasualLeave: 0,
+      employeesWithHoliday: 0,
+      employeesWithLwp: 0,
+      employeesWithUnmarked: 0,
+    };
+  }, [attendanceStats, serverOverviewKpis, selectedYear, selectedMonth, overviewPeriod, selectedCompanyId]);
 
   // 4. Calculate Company-wise Attendance Summaries
   const companySummaries = useMemo(() => {
@@ -103,21 +190,44 @@ export function DashboardAttendanceOverview() {
 
   // Handlers for month navigation
   const handlePrevMonth = () => {
-    if (selectedMonth === 1) {
-      setSelectedYear(selectedYear - 1);
-      setSelectedMonth(12);
-    } else {
-      setSelectedMonth(selectedMonth - 1);
+    let nextMonth = selectedMonth - 1;
+    let nextYear = selectedYear;
+    if (nextMonth < 1) {
+      nextMonth = 12;
+      nextYear -= 1;
     }
+    setInternalMonth(nextMonth);
+    setInternalYear(nextYear);
+    onMonthChange?.(nextMonth);
+    onYearChange?.(nextYear);
   };
 
   const handleNextMonth = () => {
-    if (selectedMonth === 12) {
-      setSelectedYear(selectedYear + 1);
-      setSelectedMonth(1);
-    } else {
-      setSelectedMonth(selectedMonth + 1);
+    let nextMonth = selectedMonth + 1;
+    let nextYear = selectedYear;
+    if (nextMonth > 12) {
+      nextMonth = 1;
+      nextYear += 1;
     }
+    setInternalMonth(nextMonth);
+    setInternalYear(nextYear);
+    onMonthChange?.(nextMonth);
+    onYearChange?.(nextYear);
+  };
+
+  const handleCompanySelect = (cid: string) => {
+    setInternalCompanyId(cid);
+    onCompanyChange?.(cid);
+  };
+
+  const handleMonthSelect = (m: number) => {
+    setInternalMonth(m);
+    onMonthChange?.(m);
+  };
+
+  const handleYearSelect = (y: number) => {
+    setInternalYear(y);
+    onYearChange?.(y);
   };
 
   // Open KPI Filtered Modal
@@ -171,7 +281,7 @@ export function DashboardAttendanceOverview() {
       key: 'active',
       title: 'Total Active Employees',
       value: overviewKPIs.totalActiveEmployees,
-      subtext: `${overviewKPIs.totalEligibleEmployees} total workforce`,
+      subtext: `${overviewKPIs.totalEligibleEmployees} total active`,
       icon: Users,
       color: 'text-indigo-600 dark:text-indigo-400',
       bgColor: 'bg-indigo-50 dark:bg-indigo-950/40',
@@ -317,7 +427,7 @@ export function DashboardAttendanceOverview() {
 
         <div className="flex flex-wrap items-center gap-2">
           {/* Company Filter Dropdown */}
-          <Select value={selectedCompanyId} onValueChange={setSelectedCompanyId}>
+          <Select value={selectedCompanyId} onValueChange={handleCompanySelect}>
             <SelectTrigger className="w-[180px] h-8 text-xs bg-slate-50 dark:bg-slate-800">
               <SelectValue placeholder="All Companies" />
             </SelectTrigger>
@@ -343,7 +453,7 @@ export function DashboardAttendanceOverview() {
               <ChevronLeft className="h-4 w-4" />
             </Button>
 
-            <Select value={String(selectedMonth)} onValueChange={(val) => setSelectedMonth(Number(val))}>
+            <Select value={String(selectedMonth)} onValueChange={(val) => handleMonthSelect(Number(val))}>
               <SelectTrigger className="h-7 text-xs font-semibold border-0 bg-transparent px-2 w-[105px]">
                 <SelectValue />
               </SelectTrigger>
@@ -356,12 +466,12 @@ export function DashboardAttendanceOverview() {
               </SelectContent>
             </Select>
 
-            <Select value={String(selectedYear)} onValueChange={(val) => setSelectedYear(Number(val))}>
+            <Select value={String(selectedYear)} onValueChange={(val) => handleYearSelect(Number(val))}>
               <SelectTrigger className="h-7 text-xs font-semibold border-0 bg-transparent px-2 w-[75px]">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {[2024, 2025, 2026, 2027, 2028].map((y) => (
+                {[2024, 2025, 2026, 2027, 2028, 2029, 2030].map((y) => (
                   <SelectItem key={y} value={String(y)}>
                     {y}
                   </SelectItem>
@@ -434,7 +544,7 @@ export function DashboardAttendanceOverview() {
                 Company-wise Attendance Summary
               </CardTitle>
               <p className="text-xs text-slate-500 mt-0.5">
-                Attendance compliance and workforce deployment for {monthLabel} ({companySummaries.length} Companies)
+                Attendance compliance and employee deployment for {monthLabel} ({companySummaries.length} Companies)
               </p>
             </div>
 

@@ -1,44 +1,28 @@
 # Qelanto Payroll ERP — Gowtham Enterprises
 
-Multi-client facility management and manpower payroll ERP. Firebase is the backend (Auth, Firestore, Functions, Storage, App Check, App Hosting). Timezone: **Asia/Kolkata**.
+Local ERP for multi-client facility management and manpower payroll. The active application uses a local SQLite database through `@libsql/client`; it does not require Firebase, Supabase, or cloud credentials. Timezone: **Asia/Kolkata**.
 
-This is **Phase 1**. Payroll calculations, Excel migration, and production capacity claims are not complete. See `docs/ARCHITECTURE.md`, `docs/PHASES.md`, and `docs/BUSINESS_RULES.md`.
+The implementation is still in progress. Some attendance, salary, and payroll flows retain browser-local storage compatibility and are not yet fully consolidated onto SQLite. Payroll rules and production readiness must be verified before business use. See [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md), [docs/PHASES.md](./docs/PHASES.md), and [docs/BUSINESS_RULES.md](./docs/BUSINESS_RULES.md).
 
 ## Stack
 
-Next.js App Router, React, TypeScript, Tailwind CSS, shadcn/ui, TanStack Table, React Hook Form, Zod, Firebase.
+Next.js App Router, React, TypeScript, Tailwind CSS, shadcn/ui, TanStack Table, React Hook Form, Zod, and SQLite via `@libsql/client`.
 
-## Setup
+## Run locally
 
-1. Copy `.env.example` to `.env.local` and paste Firebase web app keys.
-2. In Firebase Console: enable Email/Password Auth and Firestore (`asia-south1`).
-3. Create an Auth user, then a Firestore document `users/{uid}`:
+1. Install dependencies with `npm install`.
+2. Start the app with `npm run dev`.
+3. Open `http://localhost:3000`.
 
-```json
-{
-  "uid": "<auth uid>",
-  "email": "admin@gowthamenterprises.com",
-  "displayName": "Super Admin",
-  "role": "superAdmin",
-  "assignedClientIds": [],
-  "isActive": true,
-  "mfaEnabled": false
-}
-```
-
-4. Deploy rules: `firebase deploy --only firestore:rules,firestore:indexes,storage`
-5. `npm install` and `npm run dev`
-6. Open `/login`
-
-Do not put Admin SDK credentials in the Next.js app.
+The database file is `data/gowtham_erp.sqlite`. For a new installation, `npm run db:init` creates the local schema and seeds a local administrator account. It skips demo records unless the explicit `--seed-demo` option is passed. Back up the database before initialization or other operations that may modify an existing installation. Change any seeded account credentials before using the app with real data.
 
 ## Scripts
 
-- `npm run dev` — local app
-- `npm run build` — production build
-- `npm test` — Vitest
-- `npm run test:e2e` — Playwright (after `npx playwright install`)
+- `npm run dev` — start the local app
+- `npm run build` — create a production build
+- `npm test` — run Vitest
+- `npm run test:e2e` — run Playwright tests (after installing the Playwright browser)
 
-## Excel source files
+## Data safety
 
-Place operational Excel workbooks in a secure folder and share them before Phase 3–4. They are not in this repo yet. Import jobs will store originals in private Cloud Storage.
+Do not use the broad cleanup script on an existing database. Identify records and foreign-key dependencies, make a verified backup, and obtain approval for records that cannot confidently be classified as test data before removing them.

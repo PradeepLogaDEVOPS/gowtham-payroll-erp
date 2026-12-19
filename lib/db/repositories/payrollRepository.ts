@@ -1,6 +1,7 @@
 import type { Client } from '@libsql/client';
 import { execute, queryOne, queryAll, getDatabaseClient } from '../sqlite';
 import type { PayrollRunStatus } from '@/lib/types/domain';
+import { ConflictError } from '@/lib/auth/serverAuth';
 
 export interface PayrollRunRow {
   id: string;
@@ -112,6 +113,51 @@ export class PayrollRepository {
     );
   }
 
+  /**
+   * Read-only historical salary lookup for a single employee across finalized/locked/paid payroll runs.
+   * Never returns draft or non-finalized runs.
+   */
+  async getEmployeeSalaryHistory(params: {
+    clientId?: string;
+    employeeId: string;
+  }): Promise<
+    Array<
+      PayrollEmployeeDetailRow & {
+        period: string;
+        run_status: string;
+        run_client_id: string | null;
+        client_name: string | null;
+        finalized_at: string | null;
+      }
+    >
+  > {
+    const conditions: string[] = [
+      'd.employee_id = ?',
+      "pr.status IN ('finalized', 'locked', 'paid')",
+    ];
+    const args: any[] = [params.employeeId];
+    if (params.clientId && params.clientId !== 'all') {
+      conditions.push('pr.client_id = ?');
+      args.push(params.clientId);
+    }
+    return queryAll(
+      {
+        sql: `SELECT d.*, e.name as employee_name, e.employee_code,
+                     pr.payroll_period as period, pr.status as run_status,
+                     pr.client_id as run_client_id, c.name as client_name,
+                     pr.finalized_at
+              FROM payroll_employee_details d
+              JOIN payroll_runs pr ON d.payroll_run_id = pr.id
+              JOIN employees e ON d.employee_id = e.id
+              LEFT JOIN client_companies c ON pr.client_id = c.id
+              WHERE ${conditions.join(' AND ')}
+              ORDER BY pr.payroll_period DESC, pr.created_at DESC`,
+        args,
+      },
+      this.c
+    );
+  }
+
   async createOrUpdateRun(run: {
     id: string;
     payrollPeriod: string;
@@ -149,10 +195,11 @@ export class PayrollRepository {
     // Check if finalized/locked
     const existing = await this.findRunById(run.id);
     if (existing && (existing.status === 'finalized' || existing.status === 'locked')) {
-      throw new Error(`Cannot modify finalized or locked payroll run ${run.id}`);
+      throw new ConflictError(`Cannot modify finalized or locked payroll run ${run.id}`);
     }
 
-    await execute(
+    // Prepare single atomic write-transaction statements
+    const statements: Array<{ sql: string; args: any[] }> = [
       {
         sql: `INSERT INTO payroll_runs (
           id, payroll_period, client_id, status, total_gross_paise, total_earned_gross_paise,
@@ -187,14 +234,11 @@ export class PayrollRepository {
           now,
         ],
       },
-      this.c
-    );
-
-    // Replace details
-    await execute({ sql: 'DELETE FROM payroll_employee_details WHERE payroll_run_id = ?', args: [run.id] }, this.c);
-
-    // Prepare batch statements for high-speed bulk execution
-    const statements: Array<{ sql: string; args: any[] }> = [];
+      {
+        sql: 'DELETE FROM payroll_employee_details WHERE payroll_run_id = ?',
+        args: [run.id],
+      },
+    ];
 
     for (const d of run.details) {
       const detailId = `prd_${run.id}_${d.employeeId}`;
@@ -250,15 +294,23 @@ export class PayrollRepository {
       });
     }
 
-    // Process statements in chunks of 500 using LibSQL transactional batch
-    const BATCH_SIZE = 500;
-    for (let i = 0; i < statements.length; i += BATCH_SIZE) {
-      const chunk = statements.slice(i, i + BATCH_SIZE);
-      await this.c.batch(chunk, 'write');
-    }
+    // Execute all statements in a single atomic LibSQL write transaction
+    await this.c.batch(statements, 'write');
 
     const created = await this.findRunById(run.id);
     if (!created) throw new Error('Failed to create/update payroll run');
     return created;
+  }
+
+  async deleteRun(id: string): Promise<boolean> {
+    await this.c.batch(
+      [
+        { sql: 'DELETE FROM employee_salary_payments WHERE payroll_run_id = ?', args: [id] },
+        { sql: 'DELETE FROM payroll_employee_details WHERE payroll_run_id = ?', args: [id] },
+        { sql: 'DELETE FROM payroll_runs WHERE id = ?', args: [id] },
+      ],
+      'write'
+    );
+    return true;
   }
 }

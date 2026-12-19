@@ -7,7 +7,6 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import Image from 'next/image';
 import Link from 'next/link';
-import { getSupabaseBrowserClient, isSupabaseConfigured } from '@/lib/supabase/client';
 import { useAuth, notifyAuthChange } from '@/lib/hooks/useAuth';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -23,8 +22,7 @@ const loginSchema = z.object({
 });
 type LoginFormData = z.infer<typeof loginSchema>;
 
-// ─── Gowtham Enterprises Logo Mark (SVG) ─────────────────────────────────────
-// Refined letterform monogram — "G·E" with muted gold accent on deep navy
+// ─── Gowtham Enterprises Official Logo Mark ───────────────────────────────────
 function GowthamLogoMark({
   size = 48,
   dark = true,
@@ -32,42 +30,33 @@ function GowthamLogoMark({
   size?: number;
   dark?: boolean;
 }) {
-  const bg = dark ? '#14263F' : '#FFFFFF';
-  const border = dark ? 'none' : '1.5px solid #E8EBF0';
+  const aspectW = Math.round(size * 1.23);
   return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 48 48"
-      fill="none"
-      xmlns="http://www.w3.org/2000/svg"
-      aria-label="Gowtham Enterprises"
-      style={{ borderRadius: '11px', display: 'block', outline: border }}
+    <div
+      style={{
+        height: `${size}px`,
+        width: `${aspectW}px`,
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        borderRadius: '10px',
+        background: dark ? 'rgba(255, 255, 255, 0.96)' : 'transparent',
+        padding: dark ? '3px' : '0px',
+        flexShrink: 0,
+        boxShadow: dark ? '0 2px 8px rgba(0, 0, 0, 0.18)' : 'none',
+      }}
     >
-      <rect width="48" height="48" rx="11" fill={bg} />
-
-      {/* ── G letterform ── */}
-      {/* Outer arc — left & bottom of "G" */}
-      <path
-        d="M24 10C16.268 10 10 16.268 10 24C10 31.732 16.268 38 24 38C31.732 38 38 31.732 38 24V23H24V27H33.4C32.0 31.4 28.3 34.6 24 34.6C18.148 34.6 13.4 29.852 13.4 24C13.4 18.148 18.148 13.4 24 13.4C26.9 13.4 29.5 14.5 31.4 16.4L33.9 13.9C31.3 11.5 27.8 10 24 10Z"
-        fill="#C5A46D"
+      <img
+        src="/gowtham-ge-logo.png"
+        alt="Gowtham Enterprises"
+        style={{
+          height: '100%',
+          width: '100%',
+          objectFit: 'contain',
+          display: 'block',
+        }}
       />
-
-      {/* Horizontal crossbar of G */}
-      <rect x="24" y="23" width="10" height="3.5" rx="1.75" fill="#C5A46D" />
-
-      {/* Small diamond accent — upper right */}
-      <rect
-        x="35"
-        y="10"
-        width="5"
-        height="5"
-        rx="1.2"
-        transform="rotate(45 37.5 12.5)"
-        fill="#C5A46D"
-        fillOpacity="0.4"
-      />
-    </svg>
+    </div>
   );
 }
 
@@ -99,18 +88,11 @@ function GowthamWordmark({ light = false }: { light?: boolean }) {
           marginTop: '1px',
         }}
       >
-        Payroll & Workforce ERP
+        Payroll ERP
       </span>
     </div>
   );
 }
-
-// ─── Left Panel Stats strip ───────────────────────────────────────────────────
-const PLATFORM_STATS = [
-  { label: 'Employees Managed', value: '2,400+' },
-  { label: 'Clients On-boarded', value: '38' },
-  { label: 'Payroll Accuracy', value: '99.9%' },
-];
 
 // ─── Main Page Component ──────────────────────────────────────────────────────
 export default function LoginPage() {
@@ -155,50 +137,14 @@ export default function LoginPage() {
     setAuthError(null);
 
     try {
-      let sessionToken: string | null = null;
-      let authenticatedUser: Record<string, unknown> | null = null;
-
-      // 1. Primary: ERP SQLite backend
-      try {
-        const res = await fetch('/api/v1/auth/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: data.email, password: data.password }),
-        });
-        if (res.ok) {
-          const json = await res.json();
-          if (json.ok && json.token) {
-            sessionToken = json.token;
-            authenticatedUser = json.user;
-          }
-        }
-      } catch {
-        // fall through to Supabase
-      }
-
-      // 2. Supabase fallback
-      if (!sessionToken && isSupabaseConfigured()) {
-        try {
-          const supabase = getSupabaseBrowserClient();
-          const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
-            email: data.email,
-            password: data.password,
-          });
-          if (!authError && authData.session) {
-            sessionToken = authData.session.access_token;
-            authenticatedUser = {
-              uid: authData.user?.id,
-              email: authData.user?.email,
-              displayName: authData.user?.email?.split('@')[0],
-            };
-          }
-        } catch {
-          // ignore
-        }
-      }
-
-      if (!sessionToken) {
-        throw new Error('Invalid email or password. Please verify your credentials and try again.');
+      const res = await fetch('/api/v1/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: data.email, password: data.password }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.ok || !json.token) {
+        throw new Error(json?.error || 'Unable to sign in to the local ERP database.');
       }
 
       // Remember me
@@ -212,24 +158,28 @@ export default function LoginPage() {
         // fail-safe
       }
 
-      // Set session cookie
-      const secure = window.location.protocol === 'https:' ? '; Secure' : '';
-      document.cookie = `__session=${sessionToken}; path=/; max-age=604800; SameSite=Strict${secure}`;
-
-      // Persist auth user for immediate SSR hydration
-      if (authenticatedUser) {
-        localStorage.setItem('gowtham_erp_auth_user', JSON.stringify(authenticatedUser));
-      }
-
+      // HttpOnly __session cookie is set by the server Set-Cookie header
       if (refreshSession) await refreshSession();
       notifyAuthChange();
+
+      // Clear any legacy client-side storage to ensure clean fresh restart
+      try {
+        localStorage.removeItem('gowtham_payroll_erp_store_v1');
+        localStorage.removeItem('gowtham_payroll_erp_store_v2');
+        localStorage.removeItem('gowtham_payroll_erp_store_v3');
+        if (json.user?.id) {
+          localStorage.removeItem(`gowtham_dashboard_layout_${json.user.id}`);
+        }
+      } catch {
+        // ignore
+      }
 
       toast({
         title: 'Authentication successful',
         description: 'Redirecting to your workspace…',
       });
 
-      window.location.href = '/dashboard';
+      router.replace('/dashboard');
     } catch (error: unknown) {
       const message =
         error instanceof Error
@@ -416,41 +366,6 @@ export default function LoginPage() {
               paddingBottom: '48px',
             }}
           >
-            {/* Eyebrow label */}
-            <div
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '8px',
-                background: 'rgba(197,164,109,0.15)',
-                border: '1px solid rgba(197,164,109,0.3)',
-                borderRadius: '100px',
-                padding: '5px 14px',
-                marginBottom: '28px',
-              }}
-            >
-              <div
-                style={{
-                  width: '6px',
-                  height: '6px',
-                  borderRadius: '50%',
-                  background: '#C5A46D',
-                  flexShrink: 0,
-                }}
-              />
-              <span
-                style={{
-                  fontSize: '11px',
-                  fontWeight: 600,
-                  letterSpacing: '0.14em',
-                  textTransform: 'uppercase',
-                  color: '#C5A46D',
-                }}
-              >
-                Facility Management Services
-              </span>
-            </div>
-
             {/* Headline */}
             <h1
               style={{
@@ -463,7 +378,7 @@ export default function LoginPage() {
                 marginBottom: '20px',
               }}
             >
-              Workforce
+              Payroll
               <br />
               Management,
               <br />
@@ -475,60 +390,14 @@ export default function LoginPage() {
               style={{
                 fontSize: '15px',
                 fontWeight: 400,
-                color: 'rgba(255,255,255,0.62)',
+                color: 'rgba(255,255,255,0.72)',
                 lineHeight: 1.65,
-                maxWidth: '400px',
-                marginBottom: '44px',
+                maxWidth: '420px',
+                marginBottom: '32px',
               }}
             >
-              A smarter way to manage your workforce, attendance and payroll operations — built for Gowtham Enterprises.
+              A centralized platform to manage client payroll, employee records, attendance, and statutory salary processing — built for Gowtham Enterprises.
             </p>
-
-            {/* Stats strip */}
-            <div
-              style={{
-                display: 'flex',
-                gap: '12px',
-                flexWrap: 'wrap',
-              }}
-            >
-              {PLATFORM_STATS.map((stat) => (
-                <div
-                  key={stat.label}
-                  className="ge-stat-card"
-                  style={{
-                    background: 'rgba(255,255,255,0.06)',
-                    border: '1px solid rgba(255,255,255,0.1)',
-                    borderRadius: '12px',
-                    padding: '14px 20px',
-                    minWidth: '110px',
-                  }}
-                >
-                  <div
-                    style={{
-                      fontSize: '22px',
-                      fontWeight: 800,
-                      color: '#FFFFFF',
-                      letterSpacing: '-0.02em',
-                      lineHeight: 1,
-                      marginBottom: '5px',
-                    }}
-                  >
-                    {stat.value}
-                  </div>
-                  <div
-                    style={{
-                      fontSize: '11px',
-                      fontWeight: 500,
-                      color: 'rgba(255,255,255,0.45)',
-                      letterSpacing: '0.02em',
-                    }}
-                  >
-                    {stat.label}
-                  </div>
-                </div>
-              ))}
-            </div>
           </div>
 
           {/* ── Left Footer ── */}
@@ -547,12 +416,12 @@ export default function LoginPage() {
               style={{
                 fontSize: '11px',
                 fontWeight: 500,
-                color: 'rgba(255,255,255,0.3)',
+                color: 'rgba(255,255,255,0.35)',
                 letterSpacing: '0.08em',
                 textTransform: 'uppercase',
               }}
             >
-              Enterprise Workforce Platform
+              Enterprise Payroll Platform
             </span>
             <div
               style={{
@@ -623,8 +492,11 @@ export default function LoginPage() {
           >
             <div style={{ width: '100%', maxWidth: '420px' }}>
 
-              {/* Desktop-only logo (visible only on desktop in right panel — hidden, left panel shows it) */}
-              {/* Mobile gets the mobile header above */}
+              {/* Official GE Logo + Company Name above login form */}
+              <div className="flex items-center gap-3 mb-6">
+                <GowthamLogoMark size={42} dark={false} />
+                <GowthamWordmark light={false} />
+              </div>
 
               {/* ── Form heading ── */}
               <div style={{ marginBottom: '32px' }}>
@@ -636,10 +508,10 @@ export default function LoginPage() {
                     letterSpacing: '0.16em',
                     textTransform: 'uppercase',
                     color: '#C5A46D',
-                    marginBottom: '10px',
+                    marginBottom: '8px',
                   }}
                 >
-                  Secure Access
+                  SECURE SIGN IN
                 </span>
                 <h2
                   style={{
@@ -647,21 +519,22 @@ export default function LoginPage() {
                     fontWeight: 800,
                     color: '#14263F',
                     letterSpacing: '-0.02em',
-                    lineHeight: 1.1,
-                    marginBottom: '10px',
+                    lineHeight: 1.15,
+                    marginBottom: '8px',
+                    fontFamily: "'Manrope', 'Inter', sans-serif",
                   }}
                 >
                   Welcome Back
                 </h2>
                 <p
                   style={{
-                    fontSize: '15px',
+                    fontSize: '14.5px',
                     fontWeight: 400,
-                    color: '#758196',
+                    color: '#64748B',
                     lineHeight: 1.5,
                   }}
                 >
-                  Sign in to access your workspace.
+                  Sign in to manage your payroll operations.
                 </p>
               </div>
 
@@ -934,16 +807,16 @@ export default function LoginPage() {
                   marginTop: '24px',
                 }}
               >
-                <ShieldCheck size={13} style={{ color: '#9DAABB' }} />
+                <ShieldCheck size={13.5} style={{ color: '#C5A46D' }} />
                 <span
                   style={{
-                    fontSize: '11.5px',
-                    color: '#9DAABB',
+                    fontSize: '12px',
+                    color: '#64748B',
                     fontWeight: 500,
-                    letterSpacing: '0.02em',
+                    letterSpacing: '0.01em',
                   }}
                 >
-                  Secured with 256-bit SSL encryption
+                  Your payroll workspace, securely accessible.
                 </span>
               </div>
             </div>
@@ -952,29 +825,36 @@ export default function LoginPage() {
           {/* ── Right panel footer ── */}
           <footer
             style={{
-              padding: '18px 32px',
-              borderTop: '1px solid #E2E6EC',
+              padding: '16px 32px',
+              borderTop: '1px solid #E2E8F0',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
               flexWrap: 'wrap',
-              gap: '8px',
-              background: '#F5F7FA',
+              gap: '12px',
+              background: '#F8FAFC',
             }}
           >
-            <span style={{ fontSize: '11.5px', color: '#B0BAC9', fontWeight: 400 }}>
-              © 2026 Gowtham Enterprises · Facility Management Services
-            </span>
-            <span
-              style={{
-                fontSize: '11.5px',
-                color: '#B0BAC9',
-                fontWeight: 500,
-                letterSpacing: '0.02em',
-              }}
-            >
-              Developed by Qelanto Technologies
-            </span>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
+              <span style={{ fontSize: '12px', color: '#475569', fontWeight: 500, letterSpacing: '0.01em' }}>
+                © 2026 Gowtham Enterprises. All rights reserved.
+              </span>
+              <span style={{ fontSize: '11px', color: '#94A3B8', fontWeight: 600, letterSpacing: '0.08em', textTransform: 'uppercase' }}>
+                Facility Payroll ERP
+              </span>
+            </div>
+            <div>
+              <span
+                style={{
+                  fontSize: '11.5px',
+                  color: '#64748B',
+                  fontWeight: 500,
+                  letterSpacing: '0.02em',
+                }}
+              >
+                Designed &amp; Developed by Qelanto Technologies
+              </span>
+            </div>
           </footer>
         </section>
       </div>

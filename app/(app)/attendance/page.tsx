@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   CalendarDays,
   Building2,
@@ -28,9 +28,8 @@ import { useClients } from '@/lib/hooks/useClients';
 import { useEmployees } from '@/lib/hooks/useEmployees';
 import { useAttendance } from '@/lib/hooks/useAttendance';
 import { useAuth } from '@/lib/hooks/useAuth';
-import type { DailyAttendanceRecord } from '@/lib/types/domain';
+import type { AttendanceDashboardKPIs, DailyAttendanceRecord } from '@/lib/types/domain';
 import {
-  computeAttendanceKPIs,
   calculateMonthlyAttendance,
   calculateCompanySummaries,
 } from '@/lib/attendance/calculations';
@@ -62,45 +61,30 @@ const KPIFilteredEmployeesModal = dynamic(
   { ssr: false }
 );
 
+const ATTENDANCE_KPI_CACHE_TTL_MS = 60000;
+const attendanceKpiCache = new Map<string, { kpis: AttendanceDashboardKPIs; timestamp: number }>();
+const inFlightAttendanceKpi = new Map<string, Promise<AttendanceDashboardKPIs | null>>();
+
 export default function AttendancePage() {
   const { user, userDoc } = useAuth();
-  const { clients } = useClients();
+  const { clients, loading: clientsLoading } = useClients();
 
   // Filter State: Company selection is mandatory for attendance workflow (defaults to first client if available)
-  const [selectedClientId, setSelectedClientId] = useState<string>('all');
-  const [selectedDate, setSelectedDate] = useState<string>('2026-11-01');
-  const [selectedYear, setSelectedYear] = useState<number>(2026);
-  const [selectedMonth, setSelectedMonth] = useState<number>(11);
+  const [selectedClientId, setSelectedClientId] = useState<string>(() => {
+    return clients[0]?.id || 'all';
+  });
+  const now = new Date();
+  const [selectedDate, setSelectedDate] = useState<string>(() => {
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  });
+  const [selectedYear, setSelectedYear] = useState<number>(() => now.getFullYear());
+  const [selectedMonth, setSelectedMonth] = useState<number>(() => now.getMonth() + 1);
 
   // Active Tab
   const [activeTab, setActiveTab] = useState<'daily' | 'reports' | 'monthly' | 'companies' | 'corrections'>('daily');
-
-  const attendanceFilterMonth = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}`;
-  const { employees, loading: empLoading } = useEmployees({
-    clientId: selectedClientId !== 'all' ? selectedClientId : undefined,
-    status: 'all',
-    pageSize: 500,
-  });
-  const {
-    dailyRecords,
-    corrections,
-    loading: attLoading,
-    saveDailyRecord,
-    deleteDailyRecord,
-    bulkSaveDailyRecords,
-    correctAttendance,
-    bulkImportRows,
-  } = useAttendance({
-    clientId: selectedClientId !== 'all' ? selectedClientId : undefined,
-    month: attendanceFilterMonth,
-  });
-
-  // Auto-select first client if available and currently 'all' or not matched
-  useEffect(() => {
-    if (clients.length > 0 && selectedClientId === 'all') {
-      setSelectedClientId(clients[0].id);
-    }
-  }, [clients, selectedClientId]);
 
   // Modals state
   const [isImportOpen, setIsImportOpen] = useState(false);
@@ -113,6 +97,58 @@ export default function AttendancePage() {
   const [kpiModalCategory, setKpiModalCategory] = useState<KPICategory | null>(null);
   const [kpiModalTitle, setKpiModalTitle] = useState<string>('');
 
+  // Defer full-month attendance fetch until Monthly/Reports/Companies/Corrections tab or modal needs it;
+  // Daily tab only requires records for the selected date.
+  const isMonthlyNeeded =
+    activeTab === 'monthly' ||
+    activeTab === 'reports' ||
+    activeTab === 'companies' ||
+    activeTab === 'corrections' ||
+    Boolean(kpiModalCategory) ||
+    isExportOpen ||
+    isImportOpen;
+
+  const hasAutoSelectedClientRef = useRef(false);
+  const effectiveClientId =
+    selectedClientId !== 'all'
+      ? selectedClientId
+      : !hasAutoSelectedClientRef.current && clients[0]?.id
+        ? clients[0].id
+        : 'all';
+  const waitingForClients =
+    !hasAutoSelectedClientRef.current && selectedClientId === 'all' && clientsLoading;
+  const attendanceFilterMonth = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}`;
+  const { employees, loading: empLoading } = useEmployees({
+    clientId: effectiveClientId !== 'all' ? effectiveClientId : undefined,
+    status: 'all',
+    pageSize: 500,
+    fields: 'summary',
+    enabled: !waitingForClients,
+  });
+  const {
+    dailyRecords,
+    corrections,
+    loading: attLoading,
+    saveDailyRecord,
+    deleteDailyRecord,
+    bulkSaveDailyRecords,
+    correctAttendance,
+    bulkImportRows,
+  } = useAttendance({
+    clientId: effectiveClientId !== 'all' ? effectiveClientId : undefined,
+    date: isMonthlyNeeded ? undefined : selectedDate,
+    month: isMonthlyNeeded ? attendanceFilterMonth : undefined,
+    enabled: !waitingForClients,
+  });
+
+  // Auto-select first client once on initial load if currently 'all'
+  useEffect(() => {
+    if (!hasAutoSelectedClientRef.current && clients.length > 0 && selectedClientId === 'all') {
+      hasAutoSelectedClientRef.current = true;
+      setSelectedClientId(clients[0].id);
+    }
+  }, [clients, selectedClientId]);
+
   // Month names for label
   const monthNames = [
     'January', 'February', 'March', 'April', 'May', 'June',
@@ -121,29 +157,123 @@ export default function AttendancePage() {
 
   // Selected client company object
   const selectedClient = useMemo(() => {
-    return clients.find((c) => c.id === selectedClientId) ?? null;
-  }, [clients, selectedClientId]);
+    return clients.find((c) => c.id === effectiveClientId) ?? null;
+  }, [clients, effectiveClientId]);
 
   // Strictly company-isolated employees (Never mix employees from different companies)
   const companyEmployees = useMemo(() => {
-    if (!selectedClientId || selectedClientId === 'all') return employees;
-    return employees.filter((e) => e.currentClientId === selectedClientId);
-  }, [employees, selectedClientId]);
+    if (!effectiveClientId || effectiveClientId === 'all') return employees;
+    return employees.filter((e) => e.currentClientId === effectiveClientId);
+  }, [employees, effectiveClientId]);
 
-  // Compute Dashboard KPIs across 7 cards
-  const dashboardKPIs = useMemo(() => {
-    return computeAttendanceKPIs(
-      companyEmployees,
-      dailyRecords,
-      selectedDate,
-      selectedYear,
-      selectedMonth,
-      selectedClientId
-    );
-  }, [companyEmployees, dailyRecords, selectedDate, selectedYear, selectedMonth, selectedClientId]);
+  // Server-aggregated Dashboard KPIs (scales to 10,000+ employees; cached per filter with 30s TTL)
+  const kpiCacheKey = `${effectiveClientId}|${selectedDate}|${attendanceFilterMonth}`;
+  const [serverDashboardKpis, setServerDashboardKpis] = useState<AttendanceDashboardKPIs | null>(() => {
+    const cached = attendanceKpiCache.get(kpiCacheKey);
+    if (cached && Date.now() - cached.timestamp < ATTENDANCE_KPI_CACHE_TTL_MS) {
+      return cached.kpis;
+    }
+    return null;
+  });
+  useEffect(() => {
+    const onInvalidate = () => {
+      attendanceKpiCache.clear();
+      inFlightAttendanceKpi.clear();
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('erp:dashboard-invalidate', onInvalidate);
+      return () => window.removeEventListener('erp:dashboard-invalidate', onInvalidate);
+    }
+  }, []);
+  useEffect(() => {
+    if (waitingForClients) return;
 
-  // Compute Monthly Attendance Aggregations lazily (only when viewing monthly/reports/companies)
-  const isMonthlyNeeded = activeTab === 'monthly' || activeTab === 'reports' || activeTab === 'companies';
+    const cached = attendanceKpiCache.get(kpiCacheKey);
+    if (cached && Date.now() - cached.timestamp < ATTENDANCE_KPI_CACHE_TTL_MS) {
+      setServerDashboardKpis(cached.kpis);
+      return;
+    }
+
+    const controller = new AbortController();
+    setServerDashboardKpis(null);
+
+    let fetchPromise = inFlightAttendanceKpi.get(kpiCacheKey);
+    if (!fetchPromise) {
+      const params = new URLSearchParams({
+        view: 'dashboard',
+        date: selectedDate,
+        month: attendanceFilterMonth,
+      });
+      if (effectiveClientId && effectiveClientId !== 'all') {
+        params.set('clientId', effectiveClientId);
+      }
+      fetchPromise = fetch(`/api/v1/attendance/summary?${params.toString()}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((data) => {
+          if (data?.ok && data.dashboardStats) {
+            const s = data.dashboardStats;
+            const kpis: AttendanceDashboardKPIs = {
+              totalCompanies: Number(s.totalCompanies ?? (effectiveClientId !== 'all' ? 1 : clients.length)),
+              totalActiveEmployees: Number(s.totalActiveEmployees || 0),
+              presentToday: Number(s.presentToday || 0),
+              absentToday: Number(s.absentToday || 0),
+              halfDayToday: Number(s.halfDayToday || 0),
+              onLeaveToday: Number(s.onLeaveToday || 0),
+              weeklyOffToday: Number(s.weeklyOffToday || 0),
+              unmarkedToday: Number(s.unmarkedToday || 0),
+              weeklyAttendanceRate: Number(s.weeklyAttendanceRate || 0),
+              weeklyPresentDays: Number(s.weeklyPresentDays || 0),
+              weeklyTotalDays: Number(s.weeklyTotalDays || 0),
+              monthlyAttendanceRate: Number(s.monthlyAttendanceRate || 0),
+              monthlyTotalWorkdays: Number(s.monthlyTotalWorkdays || 0),
+              monthlyPayableDays: Number(s.monthlySummary?.totalPayableDays || 0),
+            };
+            attendanceKpiCache.set(kpiCacheKey, { kpis, timestamp: Date.now() });
+            return kpis;
+          }
+          return null;
+        })
+        .finally(() => {
+          inFlightAttendanceKpi.delete(kpiCacheKey);
+        });
+      inFlightAttendanceKpi.set(kpiCacheKey, fetchPromise);
+    }
+
+    fetchPromise
+      .then((kpis) => {
+        if (!controller.signal.aborted && kpis) {
+          setServerDashboardKpis(kpis);
+        }
+      })
+      .catch((err) => {
+        if (err?.name !== 'AbortError') {
+          console.error('Failed to fetch attendance dashboard KPIs:', err);
+        }
+      });
+    return () => controller.abort();
+  }, [waitingForClients, kpiCacheKey, effectiveClientId, selectedDate, attendanceFilterMonth, clients.length]);
+
+  const dashboardKPIs: AttendanceDashboardKPIs = useMemo(() => {
+    if (serverDashboardKpis) return serverDashboardKpis;
+    return {
+      totalCompanies: effectiveClientId !== 'all' ? 1 : clients.length,
+      totalActiveEmployees: 0,
+      presentToday: 0,
+      absentToday: 0,
+      halfDayToday: 0,
+      onLeaveToday: 0,
+      weeklyOffToday: 0,
+      unmarkedToday: 0,
+      weeklyAttendanceRate: 0,
+      weeklyPresentDays: 0,
+      weeklyTotalDays: 0,
+      monthlyAttendanceRate: 0,
+      monthlyTotalWorkdays: 0,
+      monthlyPayableDays: 0,
+    };
+  }, [serverDashboardKpis, effectiveClientId, clients.length]);
+
+  // Compute Monthly Attendance Aggregations lazily (only when viewing monthly/reports/companies or modals)
   const monthlyData = useMemo(() => {
     if (!isMonthlyNeeded) return [];
     return calculateMonthlyAttendance(
@@ -236,7 +366,7 @@ export default function AttendancePage() {
               <Building2 className="h-3 w-3 text-slate-400" />
               Client Company
             </label>
-            <Select value={selectedClientId} onValueChange={setSelectedClientId}>
+            <Select value={effectiveClientId} onValueChange={setSelectedClientId}>
               <SelectTrigger className="text-xs h-9">
                 <SelectValue placeholder="All Companies" />
               </SelectTrigger>
@@ -309,7 +439,7 @@ export default function AttendancePage() {
             <div className="flex-1 bg-slate-50 dark:bg-slate-800 p-2 rounded-lg border border-slate-200 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-300 truncate">
               Filtering: <strong className="text-slate-900 dark:text-white">{selectedClient ? selectedClient.code : 'All'}</strong> • {selectedDate}
             </div>
-            {selectedClientId !== 'all' && (
+            {effectiveClientId !== 'all' && (
               <Button
                 variant="ghost"
                 size="sm"
@@ -330,6 +460,7 @@ export default function AttendancePage() {
         selectedDate={selectedDate}
         monthName={monthNames[selectedMonth - 1]}
         year={selectedYear}
+        loading={!serverDashboardKpis}
         onCardClick={(key, title) => {
           const catMap: Record<string, KPICategory> = {
             active: 'active',
@@ -380,7 +511,7 @@ export default function AttendancePage() {
             employees={companyEmployees}
             dailyRecords={dailyRecords}
             selectedDate={selectedDate}
-            selectedClientId={selectedClientId}
+            selectedClientId={effectiveClientId}
             clients={clients}
             onSelectClient={setSelectedClientId}
             userRole={userDoc?.role}
@@ -400,7 +531,7 @@ export default function AttendancePage() {
             clients={clients}
             employees={employees}
             dailyRecords={dailyRecords}
-            initialCompanyId={selectedClientId}
+            initialCompanyId={effectiveClientId}
             initialDate={selectedDate}
           />
         </TabsContent>
@@ -409,7 +540,9 @@ export default function AttendancePage() {
         <TabsContent value="monthly" className="m-0 focus-visible:outline-none">
           <MonthlyAttendanceTable
             monthlyData={monthlyData}
-            selectedClientId={selectedClientId}
+            totalMasterEmployees={companyEmployees.length}
+            masterEmployees={companyEmployees}
+            selectedClientId={effectiveClientId}
             year={selectedYear}
             month={selectedMonth}
             onYearChange={setSelectedYear}
@@ -449,7 +582,7 @@ export default function AttendancePage() {
         <TabsContent value="corrections" className="m-0 focus-visible:outline-none">
           <CorrectionHistoryTable
             corrections={corrections}
-            selectedClientId={selectedClientId}
+            selectedClientId={effectiveClientId}
           />
         </TabsContent>
       </Tabs>
@@ -477,6 +610,8 @@ export default function AttendancePage() {
           selectedCompanyId={selectedClientId}
           selectedCompanyName={clientFilterLabel}
           selectedDate={selectedDate}
+          initialYear={selectedYear}
+          initialMonth={selectedMonth}
           onCommitImport={bulkImportRows}
         />
       )}

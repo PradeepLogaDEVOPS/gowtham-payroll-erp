@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   collection,
   getDocs,
@@ -22,6 +22,7 @@ import type {
 import type { AttendanceCorrectionInput, ParsedAttendanceImportRow } from '@/lib/validations/attendance';
 import { calculateAttendanceHours, calculateWorkingHours } from '@/lib/attendance/calculations';
 import { canEditAttendance } from '@/lib/auth/roles';
+import { invalidateDashboardStatsCache } from '@/lib/dashboard/cache';
 
 const db = getFirestore();
 
@@ -36,7 +37,7 @@ const inFlightAttendanceRequests = new Map<
   string,
   Promise<{ records: DailyAttendanceRecord[]; corrections: AttendanceCorrection[] }>
 >();
-const CACHE_TTL_MS = 20000;
+const CACHE_TTL_MS = 60000; // 60s cache (invalidated on mutations)
 
 interface UseAttendanceReturn {
   dailyRecords: DailyAttendanceRecord[];
@@ -68,6 +69,7 @@ interface UseAttendanceReturn {
   bulkImportRows: (
     validRows: ParsedAttendanceImportRow[],
     overwriteExisting: boolean,
+    period?: string,
     userEmail?: string,
     userRole?: UserRole
   ) => Promise<{ imported: number; overwritten: number; skipped: number }>;
@@ -78,10 +80,13 @@ interface UseAttendanceOptions {
   date?: string;
   month?: string;
   limit?: number;
+  enabled?: boolean;
 }
 
 export function useAttendance(options?: UseAttendanceOptions): UseAttendanceReturn {
   const cacheKey = `${options?.clientId ?? 'all'}_${options?.date ?? ''}_${options?.month ?? ''}_${options?.limit ?? ''}`;
+  const latestCacheKeyRef = useRef(cacheKey);
+  latestCacheKeyRef.current = cacheKey;
   const initialCached = attendanceCache.get(cacheKey);
 
   const [dailyRecords, setDailyRecords] = useState<DailyAttendanceRecord[]>(() => {
@@ -94,25 +99,40 @@ export function useAttendance(options?: UseAttendanceOptions): UseAttendanceRetu
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
-    const cached = attendanceCache.get(cacheKey);
+    const reqKey = cacheKey;
+    const cached = attendanceCache.get(reqKey);
     if (cached && Date.now() - cached.timestamp < CACHE_TTL_MS) {
-      setDailyRecords(cached.records);
-      setCorrections(cached.corrections);
-      setLoading(false);
+      if (latestCacheKeyRef.current === reqKey) {
+        setDailyRecords(cached.records);
+        setCorrections(cached.corrections);
+        setLoading(false);
+      }
       return;
     }
 
+    // Clear stale records immediately when switching company/month/date so old data is never shown
+    if (latestCacheKeyRef.current === reqKey) {
+      setDailyRecords([]);
+      setCorrections([]);
+    }
+
     // Check if duplicate request is in flight
-    const pending = inFlightAttendanceRequests.get(cacheKey);
+    const pending = inFlightAttendanceRequests.get(reqKey);
     if (pending) {
       try {
         const res = await pending;
-        setDailyRecords(res.records);
-        setCorrections(res.corrections);
+        if (latestCacheKeyRef.current === reqKey) {
+          setDailyRecords(res.records);
+          setCorrections(res.corrections);
+        }
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to fetch attendance');
+        if (latestCacheKeyRef.current === reqKey) {
+          setError(err instanceof Error ? err.message : 'Failed to fetch attendance');
+        }
       } finally {
-        setLoading(false);
+        if (latestCacheKeyRef.current === reqKey) {
+          setLoading(false);
+        }
       }
       return;
     }
@@ -171,23 +191,12 @@ export function useAttendance(options?: UseAttendanceOptions): UseAttendanceRetu
             sqliteFetched = true;
           }
         }
-      } catch {
-        // Fallback to local store if API is unreachable
-      }
-
-      // 2. If SQLite API was empty or unreachable, fall back to local store
-      if (!sqliteFetched) {
-        const dailySnap = await getDocs(collection(db, 'dailyAttendance'));
-        fetchedRecords = dailySnap.docs.map((d) => ({
-          id: d.id,
-          ...d.data(),
-        })) as DailyAttendanceRecord[];
-
-        fetchedRecords.sort((a, b) => {
-          const dateComp = b.date.localeCompare(a.date);
-          if (dateComp !== 0) return dateComp;
-          return a.employeeCode.localeCompare(b.employeeCode);
-        });
+        if (!res.ok) {
+          const errJson = await res.json().catch(() => null);
+          throw new Error(errJson?.error || `Failed to load attendance (${res.status})`);
+        }
+      } catch (err) {
+        throw err instanceof Error ? err : new Error('Failed to load attendance');
       }
 
       // Corrections
@@ -211,19 +220,27 @@ export function useAttendance(options?: UseAttendanceOptions): UseAttendanceRetu
     try {
       const result = await fetchPromise;
       attendanceCache.set(cacheKey, { ...result, timestamp: Date.now() });
-      setDailyRecords(result.records);
-      setCorrections(result.corrections);
+      if (latestCacheKeyRef.current === cacheKey) {
+        setDailyRecords(result.records);
+        setCorrections(result.corrections);
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to fetch attendance data');
+      if (latestCacheKeyRef.current === cacheKey) {
+        setError(err instanceof Error ? err.message : 'Failed to fetch attendance data');
+      }
     } finally {
       inFlightAttendanceRequests.delete(cacheKey);
-      setLoading(false);
+      if (latestCacheKeyRef.current === cacheKey) {
+        setLoading(false);
+      }
     }
-  }, [options?.clientId, options?.date, options?.month, options?.limit]);
+  }, [cacheKey, options?.clientId, options?.date, options?.month, options?.limit]);
 
+  const enabled = options?.enabled ?? true;
   useEffect(() => {
+    if (!enabled) return;
     refresh();
-  }, [refresh]);
+  }, [refresh, enabled]);
 
   const saveDailyRecord = useCallback(
     async (
@@ -313,6 +330,7 @@ export function useAttendance(options?: UseAttendanceOptions): UseAttendanceRetu
 
       await setDoc(recordRef, payload, { merge: true });
       attendanceCache.clear();
+      invalidateDashboardStatsCache();
       await refresh();
       return recordId;
     },
@@ -352,6 +370,7 @@ export function useAttendance(options?: UseAttendanceOptions): UseAttendanceRetu
       await deleteDoc(doc(db, 'dailyAttendance', docId));
 
       attendanceCache.clear();
+      invalidateDashboardStatsCache();
       await refresh();
       return true;
     },
@@ -490,6 +509,7 @@ export function useAttendance(options?: UseAttendanceOptions): UseAttendanceRetu
       });
 
       attendanceCache.clear();
+      invalidateDashboardStatsCache();
       await refresh();
       return { added, updated };
     },
@@ -614,6 +634,7 @@ export function useAttendance(options?: UseAttendanceOptions): UseAttendanceRetu
 
       await addDoc(corrRef, corrPayload);
       attendanceCache.clear();
+      invalidateDashboardStatsCache();
       await refresh();
     },
     [refresh]
@@ -623,6 +644,7 @@ export function useAttendance(options?: UseAttendanceOptions): UseAttendanceRetu
     async (
       validRows: ParsedAttendanceImportRow[],
       overwriteExisting: boolean,
+      period?: string,
       userEmail = 'admin@gowtham.local',
       userRole: UserRole = 'superAdmin'
     ): Promise<{ imported: number; overwritten: number; skipped: number }> => {
@@ -663,6 +685,7 @@ export function useAttendance(options?: UseAttendanceOptions): UseAttendanceRetu
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               clientId: options?.clientId || 'all',
+              period: period || chunk[0]?.date?.slice(0, 7) || options?.month,
               rows: chunk,
               commit: true,
               overwriteExisting,
@@ -764,6 +787,7 @@ export function useAttendance(options?: UseAttendanceOptions): UseAttendanceRetu
       }
 
       attendanceCache.clear();
+      invalidateDashboardStatsCache();
       await refresh();
       return { imported, overwritten, skipped };
     },

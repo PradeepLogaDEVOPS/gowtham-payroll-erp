@@ -3,7 +3,13 @@ import type {
   MonthlyEmployeeAttendance,
   CompanyAttendanceSummary,
 } from '@/lib/types/domain';
-import { ATTENDANCE_STATUSES } from '@/lib/attendance/calculations';
+import {
+  ATTENDANCE_STATUSES,
+  calculatePresentDays,
+  calculatePayableDays,
+  calculateTotalWorkingDays,
+} from '@/lib/attendance/calculations';
+import { calculateMonthCalendarMetrics } from '@/lib/attendance/workCalendarHelper';
 
 /**
  * 1. Export Daily Attendance to Excel
@@ -161,26 +167,51 @@ export async function exportIndividualEmployeeAttendanceExcel(
 ): Promise<Blob> {
   const XLSX = await import('xlsx');
 
-  let presentDays = 0, absentDays = 0, halfDays = 0, leaveDays = 0, weeklyOffs = 0, holidays = 0, totalHours = 0, totalOt = 0;
+  let purePresentDays = 0, compensatoryOffs = 0, casualLeaves = 0, absentDays = 0, halfDays = 0, leaveDays = 0, weeklyOffs = 0, holidays = 0, nationalHolidays = 0, festivalHolidays = 0, compensatoryHolidays = 0, totalHours = 0, totalOt = 0;
   for (const r of records) {
     totalHours += r.workingHours || 0;
     totalOt += r.otHours || 0;
-    if (r.status === 'P') presentDays++;
+    if (r.status === 'P') purePresentDays++;
+    else if (r.status === 'CO') compensatoryOffs++;
+    else if (r.status === 'CL') { casualLeaves++; leaveDays++; }
     else if (r.status === 'A') absentDays++;
     else if (r.status === 'HD') halfDays++;
-    else if (['PL', 'SL', 'CL', 'LWP'].includes(r.status)) leaveDays++;
+    else if (['PL', 'SL', 'LWP', 'L'].includes(r.status)) leaveDays++;
     else if (r.status === 'WO') weeklyOffs++;
-    else if (['H', 'PH', 'NH'].includes(r.status)) holidays++;
+    else if (r.status === 'NH') nationalHolidays++;
+    else if (r.status === 'FH') festivalHolidays++;
+    else if (r.status === 'CHD') compensatoryHolidays++;
+    else if (['H', 'PH'].includes(r.status)) holidays++;
   }
-  const totalPayable = presentDays + halfDays * 0.5 + leaveDays + weeklyOffs + holidays;
+  const presentDays = calculatePresentDays({
+    presentDays: purePresentDays,
+    compensatoryOffs,
+    casualLeaves,
+    halfDays,
+    compensatoryHolidays,
+    nationalHolidays,
+    festivalHolidays,
+  });
+  // FINAL PAYABLE DAYS BUSINESS RULE: Present Days + PH (WO, Absent & LWP excluded)
+  const totalPayable = calculatePayableDays({
+    presentDays: purePresentDays,
+    compensatoryOffs,
+    casualLeaves,
+    publicHolidays: holidays,
+    nationalHolidays,
+    festivalHolidays,
+    compensatoryHolidays,
+    halfDays,
+  });
 
   const summaryHeader = ['EMPLOYEE ATTENDANCE STATEMENT', '', '', '', '', ''];
   const empInfo = [
     ['Employee ID:', employee.employeeCode, 'Employee Name:', employee.name, 'Month/Period:', period],
-    ['Company:', employee.currentClientName || 'Gowtham Enterprises', 'Department:', employee.department || '', 'Designation:', employee.designation || ''],
-    ['Present Days:', presentDays, 'Half Days:', halfDays, 'Absent Days:', absentDays],
-    ['Paid Leaves:', leaveDays, 'Weekly Offs:', weeklyOffs, 'Holidays:', holidays],
-    ['Total Payable Days:', totalPayable, 'Total Working Hours:', Math.round(totalHours * 10) / 10, 'Total OT Hours:', Math.round(totalOt * 10) / 10],
+    ['Company:', employee.currentClientName || 'Unassigned', 'Department:', employee.department || '', 'Designation:', employee.designation || ''],
+    ['Present Days:', presentDays, 'Comp Off (CO):', compensatoryOffs, 'Casual Leave (CL):', casualLeaves],
+    ['Half Days:', halfDays, 'Absent Days:', absentDays, 'Paid/Other Leaves:', leaveDays],
+    ['Weekly Offs:', weeklyOffs, 'Holidays:', holidays, 'Total Payable Days:', totalPayable],
+    ['Total Working Hours:', Math.round(totalHours * 10) / 10, 'Total OT Hours:', Math.round(totalOt * 10) / 10, '', ''],
     [],
   ];
 
@@ -247,18 +278,26 @@ export async function exportMonthlyAttendanceExcel(
     'Department',
     'Designation',
     'Status',
-    'Present Days (P)',
-    'Absent Days (A)',
-    'Half Days (HD)',
+    'Total Working Days (W/D)',
+    'P',
+    'CO',
+    'CL',
+    'WO',
+    'A',
+    'HD',
+    'PH',
+    'NH',
+    'FH',
+    'CHD',
     'Paid Leave (PL)',
     'Sick Leave (SL)',
-    'Casual Leave (CL)',
-    'Weekly Off (WO)',
-    'Holidays (H)',
+    'General Leave (L)',
     'Leave Without Pay (LWP)',
+    'Leaves',
     'OT Hours',
+    'Present Days',
     'Calendar Days',
-    'Total Payable Days',
+    'Payable Days',
     'Missing Records',
   ];
 
@@ -271,16 +310,24 @@ export async function exportMonthlyAttendanceExcel(
     m.department,
     m.designation,
     m.status.toUpperCase(),
-    m.presentDays,
-    m.absentDays,
-    m.halfDays,
-    m.paidLeave,
-    m.sickLeave,
+    m.totalWorkingDays ?? (m.presentDays + (m.publicHolidays || 0) + m.halfDays * 0.5),
+    m.purePresentDays ?? m.presentDays,
+    m.compensatoryOffs || 0,
     m.casualLeave,
     m.weeklyOff,
-    m.holidays,
+    m.absentDays,
+    m.halfDays,
+    m.publicHolidays || 0,
+    m.nationalHolidays || 0,
+    m.festivalHolidays || 0,
+    m.compensatoryHolidays || 0,
+    m.paidLeave,
+    m.sickLeave,
+    m.generalLeaves || 0,
     m.leaveWithoutPay,
+    m.leaveDays ?? (m.paidLeave + m.sickLeave + m.casualLeave + m.leaveWithoutPay + (m.generalLeaves || 0)),
     m.otHours,
+    m.presentDays,
     m.totalCalendarDays,
     m.totalPayableDays,
     m.missingDays,
@@ -330,6 +377,8 @@ export async function exportEmployeeDetailedGridExcel(
 ): Promise<Blob> {
   const XLSX = await import('xlsx');
   const daysInMonth = new Date(year, month, 0).getDate();
+  const monthStr = `${year}-${String(month).padStart(2, '0')}`;
+  const calMetrics = calculateMonthCalendarMetrics(monthStr, [0]);
 
   const dayHeaders: string[] = [];
   for (let d = 1; d <= daysInMonth; d++) {
@@ -343,16 +392,22 @@ export async function exportEmployeeDetailedGridExcel(
     'Department',
     'Designation',
     ...dayHeaders,
+    'Scheduled Working Days',
+    'Actual Working Days (W.D.)',
+    'P',
+    'CO',
+    'CL',
+    'WO',
+    'A',
+    'HD',
+    'PH',
+    'NH',
+    'FH',
+    'CHD',
+    'Leaves',
+    'OT Hours',
     'Present Days',
-    'Absent Days',
-    'Half Days',
-    'Paid Leave',
-    'Sick Leave',
-    'Casual Leave',
-    'Weekly Off',
-    'Holidays',
-    'Leave Without Pay',
-    'Total Payable Days',
+    'Payable Days',
   ];
 
   const rows = monthlyData.map((emp, idx) => {
@@ -363,6 +418,11 @@ export async function exportEmployeeDetailedGridExcel(
       dayCells.push(code);
     }
 
+    const leaves = emp.leaveDays ?? ((emp.paidLeave || 0) + (emp.sickLeave || 0) + (emp.casualLeave || 0) + (emp.leaveWithoutPay || 0) + (emp.generalLeaves || 0));
+    const otHours = (emp.totalApprovedOtHours && emp.totalApprovedOtHours > 0)
+      ? emp.totalApprovedOtHours
+      : (emp.totalCalculatedOtHours || emp.otHours || 0);
+
     return [
       idx + 1,
       emp.employeeCode,
@@ -370,15 +430,21 @@ export async function exportEmployeeDetailedGridExcel(
       emp.department,
       emp.designation,
       ...dayCells,
-      emp.presentDays,
+      emp.scheduledWorkingDays || calMetrics.scheduledWorkingDays,
+      emp.totalWorkingDays ?? (emp.presentDays + (emp.publicHolidays || 0) + emp.halfDays * 0.5),
+      emp.purePresentDays ?? emp.presentDays,
+      emp.compensatoryOffs || 0,
+      emp.casualLeave || 0,
+      emp.weeklyOff,
       emp.absentDays,
       emp.halfDays,
-      emp.paidLeave,
-      emp.sickLeave,
-      emp.casualLeave,
-      emp.weeklyOff,
-      emp.holidays,
-      emp.leaveWithoutPay,
+      emp.publicHolidays || emp.holidays || 0,
+      emp.nationalHolidays || 0,
+      emp.festivalHolidays || 0,
+      emp.compensatoryHolidays || 0,
+      leaves,
+      Math.round(otHours * 10) / 10,
+      emp.presentDays,
       emp.totalPayableDays,
     ];
   });

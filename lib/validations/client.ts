@@ -8,6 +8,12 @@ export const clientFormSchema = z
       .min(2, 'Client code is required')
       .max(20)
       .regex(/^[A-Z0-9\-]+$/i, 'Code must contain only letters, numbers, and hyphens'),
+    employeeIdPrefix: z
+      .string()
+      .max(10, 'Prefix must not exceed 10 characters')
+      .regex(/^[A-Z0-9]*$/i, 'Prefix must contain only letters and numbers')
+      .optional()
+      .default(''),
     contactPerson: z.string().min(2, 'Contact person name required').max(80),
     phone: z
       .string()

@@ -2,7 +2,14 @@ import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { EmployeeRepository } from '@/lib/db/repositories/employeeRepository';
 import { ClientRepository } from '@/lib/db/repositories/clientRepository';
-import { requireAuth, requireRole, requireClientAccess, handleApiError } from '@/lib/auth/serverAuth';
+import {
+  requireAuth,
+  requireRole,
+  requireClientAccess,
+  resolveAuthorizedClientIds,
+  handleApiError,
+} from '@/lib/auth/serverAuth';
+import { formValueToFlag } from '@/lib/payroll/applicability';
 
 export async function GET(request: NextRequest) {
   try {
@@ -11,6 +18,29 @@ export async function GET(request: NextRequest) {
 
     const id = searchParams.get('id');
     const employeeRepo = new EmployeeRepository();
+
+    if (searchParams.get('nextCode') === 'true') {
+      const targetClientId = searchParams.get('clientId') || undefined;
+      if (targetClientId && targetClientId !== 'all') {
+        requireClientAccess(user, targetClientId);
+      } else {
+        resolveAuthorizedClientIds(user);
+      }
+      return NextResponse.json({
+        ok: true,
+        nextCode: await employeeRepo.generateNextCode(targetClientId),
+      });
+    }
+
+    if (searchParams.get('codesOnly') === 'true') {
+      const authorizedIds = resolveAuthorizedClientIds(user);
+      const identities = await employeeRepo.listEmployeeIdentities(authorizedIds ?? undefined);
+      return NextResponse.json({
+        ok: true,
+        employeeCodes: identities.map((e) => e.employee_code),
+        identities,
+      });
+    }
 
     if (id) {
       const emp = await employeeRepo.findById(id);
@@ -34,17 +64,22 @@ export async function GET(request: NextRequest) {
     const search = searchParams.get('search') || undefined;
     const limit = searchParams.get('limit') ? parseInt(searchParams.get('limit')!, 10) : 100;
     const offset = searchParams.get('offset') ? parseInt(searchParams.get('offset')!, 10) : 0;
+    const fields = searchParams.get('fields') === 'summary' ? 'summary' : 'full';
+    const sortBy = searchParams.get('sortBy') === 'recent' ? 'recent' : 'code';
 
-    if (clientId && clientId !== 'all') {
-      requireClientAccess(user, clientId);
-    }
+    const authorizedIds = resolveAuthorizedClientIds(user, clientId);
+    const scopedClientId =
+      authorizedIds !== null && authorizedIds.length === 1 ? authorizedIds[0] : clientId === 'all' ? undefined : clientId;
 
     const result = await employeeRepo.list({
-      clientId: clientId === 'all' ? undefined : clientId,
+      clientId: scopedClientId,
+      allowedClientIds: authorizedIds ?? undefined,
       status,
       search,
       limit,
       offset,
+      fields,
+      sortBy,
     });
 
     return NextResponse.json({
@@ -53,6 +88,7 @@ export async function GET(request: NextRequest) {
       total: result.total,
       limit,
       offset,
+      hasMore: offset + result.employees.length < result.total,
     });
   } catch (err) {
     return handleApiError(err);
@@ -89,6 +125,14 @@ export async function POST(request: NextRequest) {
     const esi_number = body.esi_number || body.esiNumber || body.esiNo || null;
     const uan = body.uan || body.uanNo || null;
     const pf_number = body.pf_number || body.pfNo || null;
+    const pf_applicable =
+      body.pf_applicable !== undefined || body.pfApplicable !== undefined
+        ? formValueToFlag(body.pf_applicable ?? body.pfApplicable)
+        : null;
+    const esi_applicable =
+      body.esi_applicable !== undefined || body.esiApplicable !== undefined
+        ? formValueToFlag(body.esi_applicable ?? body.esiApplicable)
+        : null;
     const present_address = body.present_address || body.presentAddress || body.address || null;
     const permanent_address = body.permanent_address || body.permanentAddress || null;
     const qualification = body.qualification || null;
@@ -113,18 +157,23 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Auto-resolve client if not provided
     if (!current_client_id) {
-      const clientRepo = new ClientRepository();
-      const allClients = await clientRepo.list({ status: 'all' });
-      if (allClients.length > 0) {
-        current_client_id = allClients[0].id;
-      }
+      return NextResponse.json(
+        { ok: false, error: 'Client Company is required. Please select a valid client company.' },
+        { status: 400 }
+      );
     }
 
-    if (current_client_id) {
-      requireClientAccess(user, current_client_id);
+    const clientRepo = new ClientRepository();
+    const targetClient = await clientRepo.findById(current_client_id);
+    if (!targetClient) {
+      return NextResponse.json(
+        { ok: false, error: `Selected Client Company (${current_client_id}) was not found.` },
+        { status: 400 }
+      );
     }
+
+    requireClientAccess(user, current_client_id);
 
     const employeeRepo = new EmployeeRepository();
 
@@ -162,6 +211,8 @@ export async function POST(request: NextRequest) {
       esi_number,
       uan,
       pf_number,
+      pf_applicable,
+      esi_applicable,
       present_address,
       permanent_address,
       qualification,
@@ -197,9 +248,15 @@ export async function PUT(request: NextRequest) {
     if (!existing) {
       return NextResponse.json({ ok: false, error: 'Employee not found.' }, { status: 404 });
     }
+    if (existing.current_client_id) {
+      requireClientAccess(user, existing.current_client_id);
+    }
 
+    if (existing.current_client_id) {
+      requireClientAccess(user, existing.current_client_id);
+    }
     const current_client_id = body.current_client_id || body.currentClientId || existing.current_client_id;
-    if (current_client_id) {
+    if (current_client_id && current_client_id !== existing.current_client_id) {
       requireClientAccess(user, current_client_id);
     }
 
@@ -228,6 +285,12 @@ export async function PUT(request: NextRequest) {
       ...(body.esi_number !== undefined || body.esiNumber !== undefined || body.esiNo !== undefined ? { esi_number: body.esi_number ?? body.esiNumber ?? body.esiNo } : {}),
       ...(body.uan !== undefined || body.uanNo !== undefined ? { uan: body.uan ?? body.uanNo } : {}),
       ...(body.pf_number !== undefined || body.pfNo !== undefined ? { pf_number: body.pf_number ?? body.pfNo } : {}),
+      ...(body.pf_applicable !== undefined || body.pfApplicable !== undefined
+        ? { pf_applicable: formValueToFlag(body.pf_applicable ?? body.pfApplicable) }
+        : {}),
+      ...(body.esi_applicable !== undefined || body.esiApplicable !== undefined
+        ? { esi_applicable: formValueToFlag(body.esi_applicable ?? body.esiApplicable) }
+        : {}),
       ...(body.present_address !== undefined || body.presentAddress !== undefined ? { present_address: body.present_address ?? body.presentAddress } : {}),
       ...(body.permanent_address !== undefined || body.permanentAddress !== undefined ? { permanent_address: body.permanent_address ?? body.permanentAddress } : {}),
       ...(body.qualification !== undefined ? { qualification: body.qualification } : {}),
@@ -264,6 +327,9 @@ export async function PATCH(request: NextRequest) {
     const existing = await employeeRepo.findById(id);
     if (!existing) {
       return NextResponse.json({ ok: false, error: 'Employee not found.' }, { status: 404 });
+    }
+    if (existing.current_client_id) {
+      requireClientAccess(user, existing.current_client_id);
     }
 
     const updated = await employeeRepo.update(id, { status });

@@ -44,6 +44,7 @@ import {
   Building2,
 } from 'lucide-react';
 import { formatDate } from '@/lib/utils';
+import { compareClientCodes } from '@/lib/utils/clientSorting';
 import { EmptyState } from '@/components/shared/EmptyState';
 
 export default function ClientsPage() {
@@ -54,19 +55,21 @@ export default function ClientsPage() {
   const [statusDialogClient, setStatusDialogClient] = useState<ClientCompany | null>(null);
   const [targetStatus, setTargetStatus] = useState<'active' | 'inactive'>('inactive');
 
-  const { clients, loading, hasMore, loadMore, refresh } = useClients({
+  const { clients, loading, error, hasMore, loadMore, refresh } = useClients({
     status: statusFilter,
   });
 
   const filtered = useMemo(() => {
-    if (!search.trim()) return clients;
-    const q = search.toLowerCase();
-    return clients.filter(
-      (c) =>
-        c.name?.toLowerCase().includes(q) ||
-        c.code?.toLowerCase().includes(q) ||
-        c.contactPerson?.toLowerCase().includes(q)
-    );
+    const q = search.trim().toLowerCase();
+    const list = !q
+      ? [...clients]
+      : clients.filter(
+          (c) =>
+            c.name?.toLowerCase().includes(q) ||
+            c.code?.toLowerCase().includes(q) ||
+            c.contactPerson?.toLowerCase().includes(q)
+        );
+    return list.sort((a, b) => compareClientCodes(a.code, b.code));
   }, [clients, search]);
 
   function openEdit(client: ClientCompany) {
@@ -84,6 +87,7 @@ export default function ClientsPage() {
       {
         accessorKey: 'code',
         header: 'Code',
+        sortingFn: (rowA, rowB) => compareClientCodes(rowA.original.code, rowB.original.code),
         cell: ({ row }) => (
           <span className="font-mono text-xs bg-slate-100 px-2 py-0.5 rounded">
             {row.original.code}
@@ -96,7 +100,8 @@ export default function ClientsPage() {
         cell: ({ row }) => (
           <Link
             href={`/clients/${row.original.id}`}
-            className="font-medium text-slate-900 hover:text-blue-700 hover:underline transition-colors"
+            className="font-semibold hover:underline transition-colors"
+            style={{ color: '#14263F' }}
           >
             {row.original.name}
           </Link>
@@ -110,14 +115,14 @@ export default function ClientsPage() {
         accessorKey: 'phone',
         header: 'Phone',
         cell: ({ row }) => (
-          <span className="text-slate-600">{row.original.phone}</span>
+          <span style={{ color: '#758196' }}>{row.original.phone}</span>
         ),
       },
       {
         accessorKey: 'activeEmployeeCount',
         header: 'Active Employees',
         cell: ({ row }) => (
-          <span className="font-semibold text-slate-900">
+          <span className="font-bold" style={{ color: '#14263F' }}>
             {row.original.activeEmployeeCount ?? 0}
           </span>
         ),
@@ -126,7 +131,7 @@ export default function ClientsPage() {
         accessorKey: 'contractStartDate',
         header: 'Contract Start',
         cell: ({ row }) => (
-          <span className="text-slate-500 text-sm">
+          <span className="text-sm" style={{ color: '#758196' }}>
             {row.original.contractStartDate
               ? new Date(row.original.contractStartDate).toLocaleDateString('en-IN')
               : '—'}
@@ -137,9 +142,15 @@ export default function ClientsPage() {
         accessorKey: 'status',
         header: 'Status',
         cell: ({ row }) => (
-          <Badge variant={row.original.status === 'active' ? 'success' : 'secondary'}>
+          <span
+            className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold ${
+              row.original.status === 'active'
+                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                : 'bg-slate-50 text-slate-500 border border-slate-200'
+            }`}
+          >
             {row.original.status === 'active' ? 'Active' : 'Inactive'}
-          </Badge>
+          </span>
         ),
       },
       {
@@ -198,19 +209,27 @@ export default function ClientsPage() {
       <PageHeader
         title="Client Companies"
         description={`Manage your ${clients.length > 0 ? clients.length + '+' : ''} client companies`}
+        icon={Building2}
         actions={
           <Button
             onClick={() => {
               setEditingClient(null);
               setFormOpen(true);
             }}
-            className="bg-slate-900 hover:bg-slate-800"
+            className="h-9 px-4 text-sm font-semibold rounded-lg shadow-sm"
+            style={{ background: '#14263F', color: '#FFFFFF' }}
           >
-            <Plus className="h-4 w-4" />
+            <Plus className="h-4 w-4 mr-1.5" />
             Add Client
           </Button>
         }
       />
+
+      {error && (
+        <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+          Client data could not be loaded: {error}
+        </div>
+      )}
 
       {/* Filters */}
       <div className="flex flex-col sm:flex-row gap-3">
@@ -218,13 +237,14 @@ export default function ClientsPage() {
           placeholder="Search by name, code or contact…"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          className="sm:max-w-xs"
+          className="sm:max-w-xs h-9 rounded-lg border text-sm"
+          style={{ borderColor: '#E4E7EC' }}
         />
         <Select
           value={statusFilter}
           onValueChange={(v) => setStatusFilter(v as typeof statusFilter)}
         >
-          <SelectTrigger className="sm:w-36">
+          <SelectTrigger className="sm:w-36 h-9 rounded-lg border text-sm" style={{ borderColor: '#E4E7EC' }}>
             <SelectValue placeholder="Status" />
           </SelectTrigger>
           <SelectContent>
@@ -236,7 +256,7 @@ export default function ClientsPage() {
       </div>
 
       {/* Table */}
-      {!loading && filtered.length === 0 && !search ? (
+      {!loading && !error && filtered.length === 0 && !search ? (
         <EmptyState
           icon={Building2}
           title="No client companies yet"
@@ -247,9 +267,10 @@ export default function ClientsPage() {
                 setEditingClient(null);
                 setFormOpen(true);
               }}
-              className="bg-slate-900 hover:bg-slate-800"
+              className="h-9 px-4 text-sm font-semibold rounded-lg shadow-sm"
+              style={{ background: '#14263F', color: '#FFFFFF' }}
             >
-              <Plus className="h-4 w-4" />
+              <Plus className="h-4 w-4 mr-1.5" />
               Add Client
             </Button>
           }

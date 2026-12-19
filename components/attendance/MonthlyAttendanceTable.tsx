@@ -28,8 +28,9 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import dynamic from 'next/dynamic';
-import type { MonthlyEmployeeAttendance, AttendanceCode } from '@/lib/types/domain';
-import { ATTENDANCE_STATUSES, getDaysInMonth } from '@/lib/attendance/calculations';
+import type { MonthlyEmployeeAttendance, AttendanceCode, Employee } from '@/lib/types/domain';
+import { ATTENDANCE_STATUSES, getDaysInMonth, getEmployeeMonthEligibility } from '@/lib/attendance/calculations';
+import { calculateMonthCalendarMetrics } from '@/lib/attendance/workCalendarHelper';
 import type { SelectedCellDetail } from './DailyAttendanceCellModal';
 
 const DailyAttendanceCellModal = dynamic(
@@ -43,6 +44,8 @@ const EmployeeDailyDetailModal = dynamic(
 
 interface MonthlyAttendanceTableProps {
   monthlyData: MonthlyEmployeeAttendance[];
+  totalMasterEmployees?: number;
+  masterEmployees?: Employee[];
   selectedClientId: string;
   year: number;
   month: number;
@@ -59,6 +62,8 @@ const MONTH_NAMES = [
 
 export function MonthlyAttendanceTable({
   monthlyData,
+  totalMasterEmployees,
+  masterEmployees = [],
   selectedClientId,
   year,
   month,
@@ -82,6 +87,10 @@ export function MonthlyAttendanceTable({
 
   const daysInMonth = useMemo(() => getDaysInMonth(year, month), [year, month]);
   const daysArray = useMemo(() => Array.from({ length: daysInMonth }, (_, i) => i + 1), [daysInMonth]);
+
+  // Dynamic Monthly Calendar Metrics (Calendar Days, Scheduled Weekly Offs, Scheduled Working Days)
+  const monthStr = useMemo(() => `${year}-${String(month).padStart(2, '0')}`, [year, month]);
+  const calendarMetrics = useMemo(() => calculateMonthCalendarMetrics(monthStr, [0]), [monthStr]);
 
   // Reset pagination when filters change
   React.useEffect(() => {
@@ -157,19 +166,25 @@ export function MonthlyAttendanceTable({
   const totals = useMemo(() => {
     return filteredData.reduce(
       (acc, r) => {
+        acc.purePresent += r.purePresentDays ?? r.presentDays;
         acc.present += r.presentDays;
+        acc.co += r.compensatoryOffs || 0;
         acc.absent += r.absentDays;
         acc.halfDays += r.halfDays;
         acc.pl += r.paidLeave;
         acc.sl += r.sickLeave;
         acc.cl += r.casualLeave;
         acc.wo += r.weeklyOff;
+        acc.ph += r.publicHolidays ?? r.holidays ?? 0;
+        acc.nh += r.nationalHolidays || 0;
+        acc.fh += r.festivalHolidays || 0;
+        acc.chd += r.compensatoryHolidays || 0;
         acc.h += r.holidays;
         acc.lwp += r.leaveWithoutPay;
         acc.payableDays += r.totalPayableDays;
         acc.missing += r.missingDays;
         acc.totalWorkingDays += r.totalWorkingDays ?? (r.presentDays + r.halfDays * 0.5);
-        acc.leaveDays += r.leaveDays ?? (r.paidLeave + r.sickLeave + r.casualLeave + r.leaveWithoutPay);
+        acc.leaveDays += r.leaveDays ?? (r.paidLeave + r.sickLeave + r.casualLeave + r.leaveWithoutPay + (r.generalLeaves || 0));
         acc.workingHours += r.totalWorkingHours || 0;
         acc.regularHours += r.totalRegularHours !== undefined ? r.totalRegularHours : Math.min(r.totalWorkingHours || 0, (r.presentDays + r.halfDays) * 8);
         const empCalcOt = r.totalCalculatedOtHours ?? r.otHours ?? 0;
@@ -184,13 +199,19 @@ export function MonthlyAttendanceTable({
         return acc;
       },
       {
+        purePresent: 0,
         present: 0,
+        co: 0,
         absent: 0,
         halfDays: 0,
         pl: 0,
         sl: 0,
         cl: 0,
         wo: 0,
+        ph: 0,
+        nh: 0,
+        fh: 0,
+        chd: 0,
         h: 0,
         lwp: 0,
         payableDays: 0,
@@ -206,6 +227,37 @@ export function MonthlyAttendanceTable({
       }
     );
   }, [filteredData]);
+
+  const headcountSummary = useMemo(() => {
+    let withAttendance = 0;
+    let zeroAttendance = 0;
+    for (const r of monthlyData) {
+      const hasAtt =
+        r.presentDays +
+          r.absentDays +
+          r.halfDays +
+          r.weeklyOff +
+          r.paidLeave +
+          r.sickLeave +
+          r.casualLeave +
+          r.holidays +
+          (r.publicHolidays || 0) +
+          r.leaveWithoutPay >
+        0;
+      if (hasAtt) withAttendance += 1;
+      else zeroAttendance += 1;
+    }
+    const resignedInMonth = masterEmployees.filter(
+      (emp) => getEmployeeMonthEligibility(emp, year, month).exitedInMonth
+    ).length;
+    return {
+      totalMaster: totalMasterEmployees ?? monthlyData.length,
+      eligibleForMonth: monthlyData.length,
+      withAttendance,
+      zeroAttendance,
+      resignedInMonth,
+    };
+  }, [monthlyData, masterEmployees, totalMasterEmployees, year, month]);
 
   // Month navigation handlers
   const handlePrevMonth = () => {
@@ -294,6 +346,15 @@ export function MonthlyAttendanceTable({
       case 'PH':
       case 'NH':
         colorStyle = 'text-cyan-700 bg-cyan-100 dark:bg-cyan-950/60 dark:text-cyan-400 font-semibold';
+        break;
+      case 'FH':
+        colorStyle = 'text-violet-700 bg-violet-100 dark:bg-violet-950/60 dark:text-violet-400 font-semibold';
+        break;
+      case 'CHD':
+        colorStyle = 'text-sky-700 bg-sky-100 dark:bg-sky-950/60 dark:text-sky-400 font-bold';
+        break;
+      case 'L':
+        colorStyle = 'text-fuchsia-700 bg-fuchsia-100 dark:bg-fuchsia-950/60 dark:text-fuchsia-400 font-semibold';
         break;
       case 'LWP':
         colorStyle = 'text-orange-700 bg-orange-100 dark:bg-orange-950/60 dark:text-orange-400 font-semibold';
@@ -447,6 +508,84 @@ export function MonthlyAttendanceTable({
         </div>
       </div>
 
+      {/* Month-Wise Headcount & Totals Summary */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 text-xs print:hidden">
+        <div className="bg-white border border-slate-200 rounded-lg p-2.5">
+          <span className="text-[10px] text-slate-500 block">Master Employees</span>
+          <span className="font-bold text-slate-900">{headcountSummary.totalMaster}</span>
+        </div>
+        <div className="bg-indigo-50/70 border border-indigo-200 rounded-lg p-2.5">
+          <span className="text-[10px] text-indigo-700 block">Eligible ({MONTH_NAMES[month - 1]})</span>
+          <span className="font-bold text-indigo-900">{headcountSummary.eligibleForMonth}</span>
+        </div>
+        <div className="bg-emerald-50/70 border border-emerald-200 rounded-lg p-2.5">
+          <span className="text-[10px] text-emerald-700 block">With Attendance</span>
+          <span className="font-bold text-emerald-900">{headcountSummary.withAttendance}</span>
+        </div>
+        <div className="bg-slate-50 border border-slate-200 rounded-lg p-2.5">
+          <span className="text-[10px] text-slate-500 block">Zero Attendance</span>
+          <span className="font-bold text-slate-800">{headcountSummary.zeroAttendance}</span>
+        </div>
+        <div className="bg-amber-50/70 border border-amber-200 rounded-lg p-2.5">
+          <span className="text-[10px] text-amber-800 block">Resigned in Month</span>
+          <span className="font-bold text-amber-900">{headcountSummary.resignedInMonth}</span>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-lg p-2.5">
+          <span className="text-[10px] text-slate-500 block">Total Working Days</span>
+          <span className="font-bold text-slate-900">{totals.totalWorkingDays.toFixed(1)}</span>
+        </div>
+        <div className="bg-blue-50/70 border border-blue-200 rounded-lg p-2.5">
+          <span className="text-[10px] text-blue-700 block">Total Payable Days</span>
+          <span className="font-bold text-blue-900">{totals.payableDays.toFixed(1)}</span>
+        </div>
+        <div className="bg-orange-50/70 border border-orange-200 rounded-lg p-2.5">
+          <span className="text-[10px] text-orange-700 block">Total OT Hours</span>
+          <span className="font-bold text-orange-900">{totals.calcOt.toFixed(1)}h</span>
+        </div>
+      </div>
+
+      {/* Monthly Calculation Reference Bar */}
+      <div className="bg-gradient-to-r from-blue-50/90 via-indigo-50/70 to-slate-50 border border-blue-200 dark:border-blue-900/60 dark:from-slate-900 dark:via-blue-950/40 dark:to-slate-900 rounded-xl p-3 shadow-xs print:hidden">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Calendar className="h-4 w-4 text-indigo-700 dark:text-indigo-400" />
+            <span className="text-xs font-bold text-slate-800 dark:text-slate-100 uppercase tracking-wide">
+              Monthly Calculation Reference — {MONTH_NAMES[month - 1]} {year}
+            </span>
+            <Badge variant="outline" className="text-[10px] bg-white/80 dark:bg-slate-800 text-indigo-700 dark:text-indigo-300 border-indigo-200 font-mono">
+              Work Calendar
+            </Badge>
+          </div>
+
+          <div className="flex items-center gap-4 text-xs">
+            <div className="flex items-center gap-1.5 bg-white/80 dark:bg-slate-800 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700">
+              <span className="text-slate-500 dark:text-slate-400">Calendar Days:</span>
+              <strong className="font-mono text-slate-900 dark:text-white font-bold">{calendarMetrics.totalCalendarDays}</strong>
+            </div>
+
+            <div className="flex items-center gap-1.5 bg-white/80 dark:bg-slate-800 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700">
+              <span className="text-slate-500 dark:text-slate-400">Scheduled Weekly Offs:</span>
+              <strong className="font-mono text-blue-700 dark:text-blue-400 font-bold">{calendarMetrics.weeklyOffDays}</strong>
+              <span className="text-[10px] text-slate-400">({calendarMetrics.weeklyOffWeekdayNames.join(', ')})</span>
+            </div>
+
+            <div className="flex items-center gap-1.5 bg-indigo-100/80 dark:bg-indigo-950/80 px-2.5 py-1 rounded-md border border-indigo-300 dark:border-indigo-800">
+              <span className="text-indigo-950 dark:text-indigo-200 font-medium">Scheduled Working Days:</span>
+              <strong className="font-mono text-indigo-900 dark:text-indigo-300 font-black text-sm">{calendarMetrics.scheduledWorkingDays}</strong>
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-2 pt-2 border-t border-blue-100 dark:border-slate-800/80 flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400">
+          <span>
+            Formula: <code className="font-mono font-bold text-indigo-900 dark:text-indigo-300">Scheduled Working Days = Calendar Days ({calendarMetrics.totalCalendarDays}) − Configured Weekly Off Days ({calendarMetrics.weeklyOffDays}) = {calendarMetrics.scheduledWorkingDays} Days</code>
+          </span>
+          <span className="text-[10px] text-slate-500 italic">
+            Common monthly reference for salary calculations (Rate Per Day, Inc. Rate/Hr, Earned Basic, DA, EL)
+          </span>
+        </div>
+      </div>
+
       {/* Print-Only Header */}
       <div className="hidden print:block mb-4 border-b border-slate-300 pb-2">
         <h2 className="text-xl font-bold text-slate-900">Gowtham Enterprises — Monthly Attendance Register</h2>
@@ -475,6 +614,10 @@ export function MonthlyAttendanceTable({
           Weekly Off
         </span>
         <span className="flex items-center gap-1">
+          <span className="w-4 h-4 rounded bg-blue-100 text-blue-700 font-bold flex items-center justify-center text-[10px]">CO</span>
+          CO – Compensatory Off
+        </span>
+        <span className="flex items-center gap-1">
           <span className="w-4 h-4 rounded bg-indigo-100 text-indigo-700 font-bold flex items-center justify-center text-[10px]">PL</span>
           Paid Leave
         </span>
@@ -484,7 +627,27 @@ export function MonthlyAttendanceTable({
         </span>
         <span className="flex items-center gap-1">
           <span className="w-4 h-4 rounded bg-teal-100 text-teal-700 font-bold flex items-center justify-center text-[10px]">CL</span>
-          Casual Leave
+          CL – Casual Leave
+        </span>
+        <span className="flex items-center gap-1">
+          <span className="w-4 h-4 rounded bg-fuchsia-100 text-fuchsia-700 font-bold flex items-center justify-center text-[10px]">L</span>
+          General Leave
+        </span>
+        <span className="flex items-center gap-1">
+          <span className="w-4 h-4 rounded bg-cyan-100 text-cyan-700 font-bold flex items-center justify-center text-[10px]">PH</span>
+          Public Holiday (1.0 W/D)
+        </span>
+        <span className="flex items-center gap-1">
+          <span className="w-4 h-4 rounded bg-cyan-100 text-cyan-700 font-bold flex items-center justify-center text-[10px]">NH</span>
+          National Holiday (1.0)
+        </span>
+        <span className="flex items-center gap-1">
+          <span className="w-4 h-4 rounded bg-violet-100 text-violet-700 font-bold flex items-center justify-center text-[10px]">FH</span>
+          Festival Holiday (1.0)
+        </span>
+        <span className="flex items-center gap-1">
+          <span className="w-4 h-4 rounded bg-sky-100 text-sky-700 font-bold flex items-center justify-center text-[10px]">CHD</span>
+          Compensatory Holiday (0.5)
         </span>
         <span className="flex items-center gap-1">
           <span className="w-4 h-4 rounded bg-cyan-100 text-cyan-700 font-bold flex items-center justify-center text-[10px]">H</span>
@@ -497,6 +660,9 @@ export function MonthlyAttendanceTable({
         <span className="flex items-center gap-1 text-slate-400">
           <span className="font-bold">—</span>
           Unmarked
+        </span>
+        <span className="ml-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-blue-100/80 dark:bg-blue-900/50 text-blue-900 dark:text-blue-200 text-[10px] font-semibold border border-blue-200 dark:border-blue-800">
+          Present = P + CO + (HD × 0.5) + (CHD × 0.5) + NH + FH · Payable Days = Present + CL + PH (WO, Absent &amp; LWP Excluded)
         </span>
       </div>
 
@@ -548,32 +714,53 @@ export function MonthlyAttendanceTable({
                     })}
 
                     {/* Exact columns requested by user matching monthly Excel sheet */}
-                    <th className="py-2.5 px-3 text-center font-bold text-slate-900 dark:text-white bg-slate-200 dark:bg-slate-700 min-w-[75px] border-l border-slate-300 dark:border-slate-600" title="Total Working Days (Total W/D)">
-                      Total W/D
+                    <th className="py-2.5 px-3 text-center font-bold text-indigo-950 dark:text-indigo-200 bg-indigo-50 dark:bg-indigo-950/60 min-w-[75px] border-l border-slate-300 dark:border-slate-600" title="Scheduled Working Days = Calendar Days − Weekly Off Days (Common monthly reference)">
+                      Sched. W.Days
                     </th>
-                    <th className="py-2.5 px-3 text-center font-bold text-amber-700 dark:text-amber-400 bg-amber-100/60 dark:bg-amber-950/40 min-w-[85px] border-r border-slate-300 dark:border-slate-600" title="Total OT Hours (Total Overtime Hours)">
-                      Total OT Hrs
+                    <th className="py-2.5 px-3 text-center font-bold text-slate-900 dark:text-white bg-slate-200 dark:bg-slate-700 min-w-[75px]" title="Actual Working Days (W.D.) = Present + (0.5 × Half Days) + Public Holidays">
+                      Actual W.D.
                     </th>
-                    <th className="py-2.5 px-2 text-center text-emerald-700 dark:text-emerald-400 min-w-[38px] font-bold" title="Present Days">
+                    <th className="py-2.5 px-2 text-center text-emerald-700 dark:text-emerald-400 min-w-[38px] font-bold" title="Present (P = 1.0)">
                       P
                     </th>
-                    <th className="py-2.5 px-2 text-center text-blue-700 dark:text-blue-400 min-w-[38px] font-bold" title="Weekly Off">
+                    <th className="py-2.5 px-2 text-center text-blue-700 dark:text-blue-400 min-w-[38px] font-bold" title="Compensatory Off (CO = 1.0)">
+                      CO
+                    </th>
+                    <th className="py-2.5 px-2 text-center text-teal-700 dark:text-teal-400 min-w-[38px] font-bold" title="Casual Leave (CL)">
+                      CL
+                    </th>
+                    <th className="py-2.5 px-2 text-center text-blue-700 dark:text-blue-400 min-w-[38px] font-bold" title="Weekly Off (WO)">
                       WO
                     </th>
-                    <th className="py-2.5 px-2 text-center text-rose-700 dark:text-rose-400 min-w-[38px] font-bold" title="Absent Days">
+                    <th className="py-2.5 px-2 text-center text-rose-700 dark:text-rose-400 min-w-[38px] font-bold" title="Absent Days (A)">
                       A
                     </th>
-                    <th className="py-2.5 px-2 text-center text-amber-700 dark:text-amber-400 min-w-[38px] font-bold" title="Half Days">
+                    <th className="py-2.5 px-2 text-center text-amber-700 dark:text-amber-400 min-w-[38px] font-bold" title="Half Days (HD = 0.5)">
                       HD
                     </th>
-                    <th className="py-2.5 px-2 text-center text-cyan-700 dark:text-cyan-400 min-w-[38px] font-bold" title="Holidays / Public Holidays (H/PH)">
-                      H
+                    <th className="py-2.5 px-2 text-center text-cyan-700 dark:text-cyan-400 min-w-[38px] font-bold" title="Public Holidays (PH)">
+                      PH
                     </th>
-                    <th className="py-2.5 px-2 text-center text-purple-700 dark:text-purple-400 min-w-[48px] font-bold" title="Leaves (PL+SL+CL+LWP)">
+                    <th className="py-2.5 px-2 text-center text-cyan-700 dark:text-cyan-400 min-w-[38px] font-bold" title="National Holidays (NH = 1.0)">
+                      NH
+                    </th>
+                    <th className="py-2.5 px-2 text-center text-violet-700 dark:text-violet-400 min-w-[38px] font-bold" title="Festival Holidays (FH = 1.0)">
+                      FH
+                    </th>
+                    <th className="py-2.5 px-2 text-center text-sky-700 dark:text-sky-400 min-w-[38px] font-bold" title="Compensatory Holidays (CHD = 0.5)">
+                      CHD
+                    </th>
+                    <th className="py-2.5 px-2 text-center text-purple-700 dark:text-purple-400 min-w-[48px] font-bold" title="Leaves (PL+SL+CL+LWP+L)">
                       Leaves
                     </th>
-                    <th className="py-2.5 px-3 text-center font-bold text-slate-900 dark:text-white bg-slate-200 dark:bg-slate-700 min-w-[70px]" title="Total Payable Days">
-                      Payable
+                    <th className="py-2.5 px-3 text-center font-bold text-amber-700 dark:text-amber-400 bg-amber-100/60 dark:bg-amber-950/40 min-w-[75px]" title="Overtime Hours (OT Hours)">
+                      OT Hours
+                    </th>
+                    <th className="py-2.5 px-3 text-center font-bold text-emerald-800 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 min-w-[70px]" title="Present Days = P + CO + (HD × 0.5) + (CHD × 0.5) + NH + FH">
+                      Present Days
+                    </th>
+                    <th className="py-2.5 px-3 text-center font-bold text-slate-900 dark:text-white bg-slate-200 dark:bg-slate-700 min-w-[70px]" title="Payable Days (Weekly Off, Absent & LWP Excluded)">
+                      Payable Days
                     </th>
                   </>
                 ) : (
@@ -617,7 +804,7 @@ export function MonthlyAttendanceTable({
                     <th className="py-2.5 px-2 text-center text-slate-600 dark:text-slate-400 font-bold min-w-[54px]" title="Early Departures (<17:45 PM)">
                       Early Dep
                     </th>
-                    <th className="py-2.5 px-3 text-center font-bold text-slate-900 dark:text-white bg-slate-200 dark:bg-slate-700 min-w-[70px]" title="Total Payable Days">
+                    <th className="py-2.5 px-3 text-center font-bold text-slate-900 dark:text-white bg-slate-200 dark:bg-slate-700 min-w-[70px]" title="Payable Days = Present + (HD × 0.5) + PH (Weekly Off, Absent & LWP Excluded)">
                       Payable
                     </th>
                   </>
@@ -629,7 +816,7 @@ export function MonthlyAttendanceTable({
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
               {filteredData.length === 0 ? (
                 <tr>
-                  <td colSpan={viewMode === 'grid' ? daysInMonth + 16 : 16} className="py-12 text-center text-slate-400">
+                  <td colSpan={viewMode === 'grid' ? daysInMonth + 17 : 17} className="py-12 text-center text-slate-400">
                     <Users className="h-8 w-8 mx-auto mb-2 opacity-40" />
                     No monthly attendance records match the selected company or filters.
                   </td>
@@ -669,7 +856,6 @@ export function MonthlyAttendanceTable({
                       {row.designation}
                     </td>
 
-                    {/* Day 01 through Day 31 Cells */}
                     {/* Day 01 through Day 31 Cells or Summary Totals */}
                     {viewMode === 'grid' ? (
                       <>
@@ -692,19 +878,21 @@ export function MonthlyAttendanceTable({
                           );
                         })}
 
-                        {/* Exact summary columns matching user's monthly Excel: Total W/D and Total OT Hrs */}
-                        <td className="py-2 px-3 text-center font-bold font-mono text-slate-900 dark:text-white bg-slate-100 dark:bg-slate-800 border-l border-slate-200 dark:border-slate-700">
-                          {row.totalWorkingDays ?? (row.presentDays + row.halfDays * 0.5)}
+                        {/* Exact summary columns requested by user: Sched. W.Days, Actual W.D., P, WO, A, HD, PH, Leaves, OT Hours, Payable Days */}
+                        <td className="py-2 px-3 text-center font-bold font-mono text-indigo-900 dark:text-indigo-200 bg-indigo-50/50 dark:bg-indigo-950/30 border-l border-slate-200 dark:border-slate-700" title="Scheduled Working Days (Common monthly reference)">
+                          {calendarMetrics.scheduledWorkingDays}
                         </td>
-                        <td className="py-2 px-3 text-center font-bold font-mono text-amber-600 bg-amber-50/50 dark:bg-amber-950/20 border-r border-slate-200 dark:border-slate-700">
-                          {Math.round(
-                            ((row.totalApprovedOtHours && row.totalApprovedOtHours > 0)
-                              ? row.totalApprovedOtHours
-                              : (row.totalCalculatedOtHours || row.otHours || 0)) * 10
-                          ) / 10}
+                        <td className="py-2 px-3 text-center font-bold font-mono text-slate-900 dark:text-white bg-slate-100 dark:bg-slate-800" title="Actual Working Days (W.D.)">
+                          {row.totalWorkingDays ?? (row.presentDays + (row.publicHolidays || 0) + row.halfDays * 0.5)}
                         </td>
                         <td className="py-2 px-2 text-center font-bold text-emerald-600 font-mono">
-                          {row.presentDays}
+                          {row.purePresentDays ?? row.presentDays}
+                        </td>
+                        <td className="py-2 px-2 text-center text-blue-700 font-mono">
+                          {row.compensatoryOffs || 0}
+                        </td>
+                        <td className="py-2 px-2 text-center text-teal-700 font-mono">
+                          {row.casualLeave || 0}
                         </td>
                         <td className="py-2 px-2 text-center text-blue-600 font-mono">
                           {row.weeklyOff}
@@ -715,13 +903,37 @@ export function MonthlyAttendanceTable({
                         <td className="py-2 px-2 text-center font-medium text-amber-600 font-mono">
                           {row.halfDays}
                         </td>
-                        <td className="py-2 px-2 text-center text-cyan-600 font-mono">
-                          {row.holidays}
+                        <td className="py-2 px-2 text-center text-cyan-600 font-mono font-medium" title="Public Holidays (PH)">
+                          {(row.publicHolidays !== undefined && row.publicHolidays > 0)
+                            ? row.publicHolidays
+                            : (row.holidays || 0)}
+                        </td>
+                        <td className="py-2 px-2 text-center text-cyan-700 font-mono">
+                          {row.nationalHolidays || 0}
+                        </td>
+                        <td className="py-2 px-2 text-center text-violet-700 font-mono">
+                          {row.festivalHolidays || 0}
+                        </td>
+                        <td className="py-2 px-2 text-center text-sky-700 font-mono">
+                          {row.compensatoryHolidays || 0}
                         </td>
                         <td className="py-2 px-2 text-center text-purple-600 font-mono">
-                          {row.leaveDays ?? (row.paidLeave + row.sickLeave + row.casualLeave + row.leaveWithoutPay)}
+                          {row.leaveDays ?? (row.paidLeave + row.sickLeave + row.casualLeave + row.leaveWithoutPay + (row.generalLeaves || 0))}
                         </td>
-                        <td className="py-2 px-3 text-center font-bold font-mono text-slate-900 dark:text-white bg-slate-50 dark:bg-slate-800/80">
+                        <td className="py-2 px-3 text-center font-bold font-mono text-amber-600 bg-amber-50/50 dark:bg-amber-950/20">
+                          {Math.round(
+                            ((row.totalApprovedOtHours && row.totalApprovedOtHours > 0)
+                              ? row.totalApprovedOtHours
+                              : (row.totalCalculatedOtHours || row.otHours || 0)) * 10
+                          ) / 10}
+                        </td>
+                        <td className="py-2 px-3 text-center font-bold font-mono text-emerald-700 dark:text-emerald-300 bg-emerald-50/40 dark:bg-emerald-950/20">
+                          {row.presentDays}
+                        </td>
+                        <td
+                          className="py-2 px-3 text-center font-bold font-mono text-slate-900 dark:text-white bg-slate-50 dark:bg-slate-800/80 cursor-help"
+                          title={`Payable Days: ${row.totalPayableDays} Days\n• Present Days: ${row.presentDays} (CO: ${row.compensatoryOffs || 0}, HD: ${row.halfDays}, CHD: ${row.compensatoryHolidays || 0}, NH: ${row.nationalHolidays || 0}, FH: ${row.festivalHolidays || 0})\n• CL: ${row.casualLeave || 0} · PH: ${row.publicHolidays || 0}\n(Weekly Off: ${row.weeklyOff} & Absent: ${row.absentDays} excluded)`}
+                        >
                           {row.totalPayableDays}
                         </td>
                       </>
@@ -740,13 +952,15 @@ export function MonthlyAttendanceTable({
                           {row.halfDays}
                         </td>
                         <td className="py-2 px-2 text-center font-medium text-purple-600 font-mono">
-                          {row.leaveDays ?? (row.paidLeave + row.sickLeave + row.casualLeave + row.leaveWithoutPay)}
+                          {row.leaveDays ?? (row.paidLeave + row.sickLeave + row.casualLeave + row.leaveWithoutPay + (row.generalLeaves || 0))}
                         </td>
                         <td className="py-2 px-2 text-center text-blue-600 font-mono">
                           {row.weeklyOff}
                         </td>
-                        <td className="py-2 px-2 text-center text-cyan-600 font-mono">
-                          {row.holidays}
+                        <td className="py-2 px-2 text-center text-cyan-600 font-mono font-medium" title="Public Holidays (PH)">
+                          {(row.publicHolidays !== undefined && row.publicHolidays > 0)
+                            ? row.publicHolidays
+                            : (row.holidays || 0)}
                         </td>
                         <td className="py-2 px-2 text-center font-mono font-bold text-slate-800 dark:text-slate-200">
                           {row.totalWorkingHours || 0}h
@@ -768,7 +982,10 @@ export function MonthlyAttendanceTable({
                         <td className="py-2 px-2 text-center font-mono text-slate-500">
                           {row.earlyDepartures || 0}
                         </td>
-                        <td className="py-2 px-3 text-center font-bold font-mono text-slate-900 dark:text-white bg-slate-50 dark:bg-slate-800/80">
+                        <td
+                          className="py-2 px-3 text-center font-bold font-mono text-slate-900 dark:text-white bg-slate-50 dark:bg-slate-800/80 cursor-help"
+                          title={`Payable Days: ${row.totalPayableDays} Days\n• Present (P+CO+CL+0.5×HD): ${row.presentDays} (CO: ${row.compensatoryOffs || 0}, CL: ${row.casualLeave || 0}, HD: ${row.halfDays})\n• Public Holiday (PH): ${row.publicHolidays || 0}\nFormula: ${row.presentDays} + ${row.publicHolidays || 0} = ${row.totalPayableDays} Days\n(Weekly Off: ${row.weeklyOff} & Absent: ${row.absentDays} excluded)`}
+                        >
                           {row.totalPayableDays}
                         </td>
                       </>
@@ -813,18 +1030,31 @@ export function MonthlyAttendanceTable({
                         </td>
                       ))}
 
+                      {/* Scheduled Working Days (Common monthly reference) */}
+                      <td className="py-2.5 px-3 text-center font-mono font-bold text-indigo-900 dark:text-indigo-200 bg-indigo-50 dark:bg-indigo-950/60" title="Scheduled Working Days">
+                        {calendarMetrics.scheduledWorkingDays}
+                      </td>
+                      {/* Actual Working Days */}
                       <td className="py-2.5 px-3 text-center font-mono font-bold text-slate-900 dark:text-white bg-slate-200 dark:bg-slate-700">
                         {Math.round(totals.totalWorkingDays * 10) / 10}
                       </td>
-                      <td className="py-2.5 px-3 text-center font-mono font-bold text-amber-600 bg-amber-100/60 dark:bg-amber-950/40">
-                        {Math.round(totals.appOt * 10) / 10}h
-                      </td>
-                      <td className="py-2.5 px-2 text-center text-emerald-600 font-mono">{totals.present}</td>
+                      <td className="py-2.5 px-2 text-center text-emerald-600 font-mono">{totals.purePresent}</td>
+                      <td className="py-2.5 px-2 text-center text-blue-700 font-mono">{totals.co}</td>
+                      <td className="py-2.5 px-2 text-center text-teal-700 font-mono">{totals.cl}</td>
                       <td className="py-2.5 px-2 text-center text-blue-600 font-mono">{totals.wo}</td>
                       <td className="py-2.5 px-2 text-center text-rose-600 font-mono">{totals.absent}</td>
                       <td className="py-2.5 px-2 text-center text-amber-600 font-mono">{totals.halfDays}</td>
-                      <td className="py-2.5 px-2 text-center text-cyan-600 font-mono">{totals.h}</td>
+                      <td className="py-2.5 px-2 text-center text-cyan-600 font-mono">{totals.ph}</td>
+                      <td className="py-2.5 px-2 text-center text-cyan-700 font-mono">{totals.nh}</td>
+                      <td className="py-2.5 px-2 text-center text-violet-700 font-mono">{totals.fh}</td>
+                      <td className="py-2.5 px-2 text-center text-sky-700 font-mono">{totals.chd}</td>
                       <td className="py-2.5 px-2 text-center text-purple-600 font-mono">{totals.leaveDays}</td>
+                      <td className="py-2.5 px-3 text-center font-mono font-bold text-amber-600 bg-amber-100/60 dark:bg-amber-950/40">
+                        {Math.round(totals.appOt * 10) / 10}h
+                      </td>
+                      <td className="py-2.5 px-3 text-center font-mono font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30">
+                        {Math.round(totals.present * 10) / 10}
+                      </td>
                       <td className="py-2.5 px-3 text-center font-mono bg-slate-200 dark:bg-slate-700">
                         {Math.round(totals.payableDays * 10) / 10}
                       </td>

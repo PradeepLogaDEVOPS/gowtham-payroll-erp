@@ -3,7 +3,7 @@ import type { NextRequest } from 'next/server';
 import { AttendanceRepository } from '@/lib/db/repositories/attendanceRepository';
 import { EmployeeRepository } from '@/lib/db/repositories/employeeRepository';
 import { ClientRepository } from '@/lib/db/repositories/clientRepository';
-import { requireAuth, requireClientAccess, handleApiError } from '@/lib/auth/serverAuth';
+import { requireAuth, requireClientAccess, resolveAuthorizedClientIds, handleApiError } from '@/lib/auth/serverAuth';
 
 export async function GET(request: NextRequest) {
   try {
@@ -16,16 +16,20 @@ export async function GET(request: NextRequest) {
     const month = searchParams.get('month') || date.substring(0, 7);
     const employeeId = searchParams.get('employeeId') || undefined;
 
-    if (clientId && clientId !== 'all') {
-      requireClientAccess(user, clientId);
-    }
+    const authorizedIds = resolveAuthorizedClientIds(user, clientId);
+    const effectiveClientId =
+      authorizedIds !== null && authorizedIds.length === 1 ? authorizedIds[0] : clientId;
 
     const attendanceRepo = new AttendanceRepository();
     const empRepo = new EmployeeRepository();
     const clientRepo = new ClientRepository();
 
     if (type === 'daily') {
-      const records = await attendanceRepo.getDailyRecords({ clientId, date });
+      const records = await attendanceRepo.getDailyRecords({
+        clientId: effectiveClientId,
+        allowedClientIds: authorizedIds ?? undefined,
+        date,
+      });
       return NextResponse.json({ ok: true, type, date, count: records.length, records });
     }
 
@@ -35,9 +39,29 @@ export async function GET(request: NextRequest) {
       const startDateObj = new Date(endDateObj);
       startDateObj.setDate(startDateObj.getDate() - 6);
       const startDateStr = startDateObj.toISOString().substring(0, 10);
+      const startMonth = startDateStr.substring(0, 7);
+      const endMonth = date.substring(0, 7);
 
-      const allRecords = await attendanceRepo.getDailyRecords({ clientId });
-      const weeklyRecords = allRecords.filter((r) => r.date >= startDateStr && r.date <= date);
+      const monthRecords =
+        startMonth === endMonth
+          ? await attendanceRepo.getDailyRecords({
+              clientId: effectiveClientId,
+              allowedClientIds: authorizedIds ?? undefined,
+              month: endMonth,
+            })
+          : [
+              ...(await attendanceRepo.getDailyRecords({
+                clientId: effectiveClientId,
+                allowedClientIds: authorizedIds ?? undefined,
+                month: startMonth,
+              })),
+              ...(await attendanceRepo.getDailyRecords({
+                clientId: effectiveClientId,
+                allowedClientIds: authorizedIds ?? undefined,
+                month: endMonth,
+              })),
+            ];
+      const weeklyRecords = monthRecords.filter((r) => r.date >= startDateStr && r.date <= date);
 
       return NextResponse.json({
         ok: true,
@@ -50,7 +74,11 @@ export async function GET(request: NextRequest) {
     }
 
     if (type === 'monthly') {
-      const summary = await attendanceRepo.getComprehensiveMonthlySummary({ month, clientId });
+      const summary = await attendanceRepo.getComprehensiveMonthlySummary({
+        month,
+        clientId: effectiveClientId,
+        allowedClientIds: authorizedIds ?? undefined,
+      });
       return NextResponse.json({ ok: true, type, month, count: summary.length, summary });
     }
 
@@ -62,8 +90,13 @@ export async function GET(request: NextRequest) {
       if (!employee) {
         return NextResponse.json({ ok: false, error: 'Employee not found' }, { status: 404 });
       }
-      const records = await attendanceRepo.getDailyRecords({ employeeId, month });
-      const summary = await attendanceRepo.getMonthlySummaryForEmployee(employeeId, month);
+      if (employee.current_client_id) {
+        requireClientAccess(user, employee.current_client_id);
+      }
+      const [records, summary] = await Promise.all([
+        attendanceRepo.getDailyRecords({ employeeId, month }),
+        attendanceRepo.getMonthlySummaryForEmployee(employeeId, month),
+      ]);
 
       return NextResponse.json({
         ok: true,
@@ -76,13 +109,21 @@ export async function GET(request: NextRequest) {
     }
 
     if (type === 'client') {
-      const clients = await clientRepo.list({ status: 'active' });
-      const monthlySummary = await attendanceRepo.getComprehensiveMonthlySummary({ month, clientId });
+      const [allClients, monthlySummary] = await Promise.all([
+        clientRepo.list({ status: 'active' }),
+        attendanceRepo.getComprehensiveMonthlySummary({
+          month,
+          clientId: effectiveClientId,
+          allowedClientIds: authorizedIds ?? undefined,
+        }),
+      ]);
+      const clients =
+        authorizedIds !== null ? allClients.filter((c) => authorizedIds.includes(c.id)) : allClients;
 
       // Group by client
       const clientStats: Record<string, any> = {};
       for (const c of clients) {
-        if (clientId && clientId !== 'all' && c.id !== clientId) continue;
+        if (effectiveClientId && effectiveClientId !== 'all' && c.id !== effectiveClientId) continue;
         clientStats[c.id] = {
           clientId: c.id,
           clientCode: c.code,

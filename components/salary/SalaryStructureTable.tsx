@@ -185,10 +185,11 @@ export function SalaryStructureTable({
       {/* Search & Filters */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="relative w-full sm:w-72">
-          <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+          <Search className="absolute left-2.5 top-2.5 h-4 w-4" style={{ color: '#758196' }} />
           <Input
             placeholder="Search by Employee, Code, Dept..."
-            className="pl-8 h-9 text-xs"
+            className="pl-8 h-9 text-xs rounded-lg border"
+            style={{ borderColor: '#E4E7EC' }}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
@@ -196,16 +197,17 @@ export function SalaryStructureTable({
 
         <div className="flex flex-wrap items-center gap-2">
           {/* Status filter tabs */}
-          <div className="flex items-center gap-1 bg-muted p-1 rounded-md text-xs">
+          <div className="flex items-center gap-1 bg-white border p-1 rounded-xl text-xs" style={{ borderColor: '#E4E7EC' }}>
             {['all', 'active', 'pending_approval', 'draft', 'rejected', 'inactive', 'superseded'].map((st) => (
               <button
                 key={st}
                 onClick={() => setStatusFilter(st)}
-                className={`px-2.5 py-1 rounded text-xs font-medium transition-colors ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
                   statusFilter === st
-                    ? 'bg-background text-foreground shadow-xs'
-                    : 'text-muted-foreground hover:text-foreground'
+                    ? 'text-white shadow-sm font-semibold'
+                    : 'hover:bg-[#F5F7FA]'
                 }`}
+                style={statusFilter === st ? { background: '#14263F' } : { color: '#758196' }}
               >
                 {st === 'all'
                   ? 'All'
@@ -219,22 +221,22 @@ export function SalaryStructureTable({
       </div>
 
       {/* Table */}
-      <div className="border rounded-md overflow-x-auto bg-card">
+      <div className="border rounded-xl overflow-hidden bg-white shadow-sm" style={{ borderColor: '#E4E7EC', boxShadow: '0 1px 3px rgba(20,38,63,0.08)' }}>
         <Table className="text-xs">
           <TableHeader>
-            <TableRow className="bg-muted/50">
-              <TableHead className="w-12">#</TableHead>
-              <TableHead>Employee</TableHead>
-              <TableHead>Company</TableHead>
-              <TableHead>Designation & Dept</TableHead>
-              <TableHead>Salary Type</TableHead>
-              <TableHead className="text-right">Gross Salary</TableHead>
-              <TableHead className="text-right">Deductions</TableHead>
-              <TableHead className="text-right">Est. Net</TableHead>
-              <TableHead className="text-right">Employer CTC</TableHead>
-              <TableHead className="text-center">Status</TableHead>
-              <TableHead className="text-center">Effective</TableHead>
-              <TableHead className="text-right w-12">Actions</TableHead>
+            <TableRow className="border-b" style={{ background: '#F5F7FA', borderColor: '#E4E7EC' }}>
+              <TableHead className="w-12 text-xs font-semibold uppercase tracking-wide" style={{ color: '#758196' }}>#</TableHead>
+              <TableHead className="text-xs font-semibold uppercase tracking-wide" style={{ color: '#758196' }}>Employee</TableHead>
+              <TableHead className="text-xs font-semibold uppercase tracking-wide" style={{ color: '#758196' }}>Company</TableHead>
+              <TableHead className="text-xs font-semibold uppercase tracking-wide" style={{ color: '#758196' }}>Designation & Dept</TableHead>
+              <TableHead className="text-xs font-semibold uppercase tracking-wide" style={{ color: '#758196' }}>Salary Type</TableHead>
+              <TableHead className="text-right text-xs font-semibold uppercase tracking-wide" style={{ color: '#758196' }}>Gross Salary</TableHead>
+              <TableHead className="text-right text-xs font-semibold uppercase tracking-wide" style={{ color: '#758196' }}>Deductions</TableHead>
+              <TableHead className="text-right text-xs font-semibold uppercase tracking-wide" style={{ color: '#758196' }}>Est. Net</TableHead>
+              <TableHead className="text-right text-xs font-semibold uppercase tracking-wide" style={{ color: '#758196' }}>Employer CTC</TableHead>
+              <TableHead className="text-center text-xs font-semibold uppercase tracking-wide" style={{ color: '#758196' }}>Status</TableHead>
+              <TableHead className="text-center text-xs font-semibold uppercase tracking-wide" style={{ color: '#758196' }}>Effective</TableHead>
+              <TableHead className="text-right w-12 text-xs font-semibold uppercase tracking-wide" style={{ color: '#758196' }}>Actions</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -246,7 +248,7 @@ export function SalaryStructureTable({
               </TableRow>
             ) : (
               paginated.map((s, idx) => (
-                <TableRow key={s.id} className="hover:bg-muted/30">
+                <TableRow key={s.id} className="hover:bg-[#F5F7FA] transition-colors border-b last:border-0" style={{ borderColor: '#E4E7EC' }}>
                   <TableCell className="font-mono text-muted-foreground">
                     {(currentPage - 1) * pageSize + idx + 1}
                   </TableCell>

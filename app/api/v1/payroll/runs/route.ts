@@ -1,7 +1,14 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
+import { queryOne } from '@/lib/db/sqlite';
 import { PayrollRepository } from '@/lib/db/repositories/payrollRepository';
-import { requireAuth, requireRole, requireClientAccess, handleApiError } from '@/lib/auth/serverAuth';
+import {
+  requireAuth,
+  requireRole,
+  requireClientAccess,
+  resolveAuthorizedClientIds,
+  handleApiError,
+} from '@/lib/auth/serverAuth';
 
 export async function GET(request: NextRequest) {
   try {
@@ -11,6 +18,7 @@ export async function GET(request: NextRequest) {
     const clientId = searchParams.get('clientId') || undefined;
     const status = searchParams.get('status') || undefined;
     const runId = searchParams.get('runId') || undefined;
+    const employeeId = searchParams.get('employeeId') || undefined;
 
     const payrollRepo = new PayrollRepository();
 
@@ -22,11 +30,20 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ ok: true, run, details });
     }
 
-    if (clientId && clientId !== 'all') {
-      requireClientAccess(user, clientId);
+    const authorizedIds = resolveAuthorizedClientIds(user, clientId);
+
+    if (employeeId) {
+      let history = await payrollRepo.getEmployeeSalaryHistory({ clientId, employeeId });
+      if (authorizedIds !== null) {
+        history = history.filter((row) => row.run_client_id && authorizedIds.includes(row.run_client_id));
+      }
+      return NextResponse.json({ ok: true, history });
     }
 
-    const runs = await payrollRepo.listRuns({ clientId, status });
+    let runs = await payrollRepo.listRuns({ clientId, status });
+    if (authorizedIds !== null) {
+      runs = runs.filter((r) => r.client_id && authorizedIds.includes(r.client_id));
+    }
     return NextResponse.json({ ok: true, runs });
   } catch (err) {
     return handleApiError(err);
@@ -62,6 +79,15 @@ export async function POST(request: NextRequest) {
 
     requireClientAccess(user, clientId);
 
+    // Check for existing payroll run for same period
+    const existing = await queryOne<{ id: string }>(`
+      SELECT id FROM payroll_runs 
+      WHERE client_id = ? AND payroll_period = ? AND status NOT IN ('cancelled')
+    `, [clientId, payrollPeriod]);
+    if (existing && existing.id !== id) {
+      return NextResponse.json({ ok: false, error: 'A payroll run already exists for this period. Use the existing run or cancel it first.' }, { status: 409 });
+    }
+
     const payrollRepo = new PayrollRepository();
     const run = await payrollRepo.createOrUpdateRun({
       id,
@@ -80,6 +106,36 @@ export async function POST(request: NextRequest) {
     });
 
     return NextResponse.json({ ok: true, run });
+  } catch (err) {
+    return handleApiError(err);
+  }
+}
+
+export async function DELETE(request: NextRequest) {
+  try {
+    const user = await requireAuth(request);
+    requireRole(user, ['superAdmin', 'payrollFinance']);
+
+    const { searchParams } = new URL(request.url);
+    const id = searchParams.get('id');
+
+    if (!id) {
+      return NextResponse.json({ ok: false, error: 'Run id is required' }, { status: 400 });
+    }
+
+    const payrollRepo = new PayrollRepository();
+    const run = await payrollRepo.findRunById(id);
+    if (!run) {
+      return NextResponse.json({ ok: false, error: 'Payroll run not found' }, { status: 404 });
+    }
+
+    if (run.client_id) {
+      requireClientAccess(user, run.client_id);
+    }
+
+    await payrollRepo.deleteRun(id);
+
+    return NextResponse.json({ ok: true, message: 'Payroll run deleted successfully' });
   } catch (err) {
     return handleApiError(err);
   }

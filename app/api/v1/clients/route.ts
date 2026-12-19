@@ -2,7 +2,13 @@ import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { ClientRepository } from '@/lib/db/repositories/clientRepository';
 import { AuditRepository } from '@/lib/db/repositories/auditRepository';
-import { requireAuth, requireRole, handleApiError } from '@/lib/auth/serverAuth';
+import {
+  requireAuth,
+  requireRole,
+  requireClientAccess,
+  resolveAuthorizedClientIds,
+  handleApiError,
+} from '@/lib/auth/serverAuth';
 
 export async function GET(request: NextRequest) {
   try {
@@ -15,6 +21,7 @@ export async function GET(request: NextRequest) {
     const clientRepo = new ClientRepository();
 
     if (id) {
+      requireClientAccess(user, id);
       const single = await clientRepo.findById(id);
       if (!single) {
         return NextResponse.json({ ok: false, error: 'Client not found' }, { status: 404 });
@@ -26,11 +33,11 @@ export async function GET(request: NextRequest) {
       });
     }
 
+    const authorizedIds = resolveAuthorizedClientIds(user);
     let clients = await clientRepo.list({ status, search });
 
-    // Client isolation for non-superAdmin
-    if (user.role !== 'superAdmin' && user.assignedClientIds.length > 0) {
-      clients = clients.filter((c) => user.assignedClientIds.includes(c.id));
+    if (authorizedIds !== null) {
+      clients = clients.filter((c) => authorizedIds.includes(c.id));
     }
 
     return NextResponse.json({
@@ -51,6 +58,7 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const code = (body.code || '').trim().toUpperCase();
     const name = (body.name || '').trim();
+    const employeeIdPrefix = (body.employeeIdPrefix || body.employee_id_prefix || '').trim().toUpperCase();
     const contactPerson = (body.contactPerson || body.contact_person || '').trim();
     const phone = (body.phone || '').trim();
     const email = (body.email || '').trim().toLowerCase();
@@ -80,6 +88,7 @@ export async function POST(request: NextRequest) {
     const created = await clientRepo.create({
       code,
       name,
+      employeeIdPrefix: employeeIdPrefix || undefined,
       contactPerson,
       phone,
       email,
@@ -119,6 +128,7 @@ export async function PUT(request: NextRequest) {
     if (!id) {
       return NextResponse.json({ ok: false, error: 'Client ID is required for update.' }, { status: 400 });
     }
+    requireClientAccess(user, id);
 
     const clientRepo = new ClientRepository();
     const existing = await clientRepo.findById(id);
@@ -140,6 +150,12 @@ export async function PUT(request: NextRequest) {
     const updated = await clientRepo.update(id, {
       code,
       name: body.name !== undefined ? body.name.trim() : existing.name,
+      employeeIdPrefix:
+        body.employeeIdPrefix !== undefined
+          ? body.employeeIdPrefix
+          : body.employee_id_prefix !== undefined
+          ? body.employee_id_prefix
+          : undefined,
       contactPerson: body.contactPerson !== undefined ? body.contactPerson.trim() : (body.contact_person || existing.contact_person),
       phone: body.phone !== undefined ? body.phone.trim() : existing.phone,
       email: body.email !== undefined ? body.email.trim().toLowerCase() : existing.email,

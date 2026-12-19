@@ -20,6 +20,7 @@ interface AttendanceKPIsProps {
   monthName?: string;
   year?: number;
   companyLabel?: string;
+  loading?: boolean;
   onCardClick?: (cardKey: string, cardTitle: string) => void;
 }
 
@@ -27,6 +28,7 @@ export const AttendanceKPIs = React.memo(function AttendanceKPIs({
   kpis,
   selectedDate,
   companyLabel = 'All Companies',
+  loading = false,
   onCardClick,
 }: AttendanceKPIsProps) {
   const cards = [
@@ -44,7 +46,7 @@ export const AttendanceKPIs = React.memo(function AttendanceKPIs({
       key: 'active',
       title: 'Total Active Employees',
       value: kpis.totalActiveEmployees,
-      subtext: 'Eligible workforce',
+      subtext: 'Eligible employees',
       icon: Users,
       color: 'text-indigo-600 dark:text-indigo-400',
       bgColor: 'bg-indigo-50 dark:bg-indigo-950/40',
@@ -124,11 +126,15 @@ export const AttendanceKPIs = React.memo(function AttendanceKPIs({
                 </div>
               </div>
               <div className="mt-1.5">
-                <div className="text-xl font-bold text-slate-900 dark:text-white tracking-tight">
-                  {c.value}
-                </div>
+                {loading ? (
+                  <div className="h-7 w-12 rounded bg-slate-200 dark:bg-slate-700 animate-pulse" />
+                ) : (
+                  <div className="text-xl font-bold text-slate-900 dark:text-white tracking-tight">
+                    {c.value}
+                  </div>
+                )}
                 <p className="text-[10px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                  {c.subtext}
+                  {loading ? 'Loading…' : c.subtext}
                 </p>
               </div>
             </CardContent>

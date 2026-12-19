@@ -84,3 +84,21 @@ export function getCurrentPeriod(): string {
   const now = toZonedTime(new Date(), TIMEZONE);
   return format(now, 'yyyy-MM');
 }
+
+/**
+ * Format employee-wise OT Hours preserving decimal precision (e.g. 12.5, 18.75).
+ * - If attendance data is missing/unavailable (hasAttendance is false or otHours is null/undefined): returns '—'.
+ * - If attendance is available and OT is zero: returns '0.00'.
+ * - If attendance is available and OT > 0: returns exact value preserving decimals up to 2 decimal places.
+ */
+export function formatOtHours(otHours: number | null | undefined, hasAttendance = true): string {
+  if (!hasAttendance || otHours === undefined || otHours === null) {
+    return '—';
+  }
+  const num = Number(otHours);
+  if (isNaN(num)) return '—';
+  const rounded = Math.round(num * 100) / 100;
+  if (rounded === 0) return '0.00';
+  return String(rounded);
+}
+

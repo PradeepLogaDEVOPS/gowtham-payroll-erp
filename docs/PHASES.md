@@ -1,6 +1,6 @@
-# Development phase checklist
+# Historical development phase checklist
 
-Do not mark a phase complete until TypeScript, build, and the listed functions work against Firebase.
+This checklist records the original Firebase-target roadmap and is **not an accurate status report for the current local SQLite runtime**. Use [ARCHITECTURE.md](./ARCHITECTURE.md) for active system behavior. Firebase-specific setup, deployment, and verification steps below are historical and must not be followed to run the current application.
 
 ## Phase 1 — Foundation (this implementation)
 

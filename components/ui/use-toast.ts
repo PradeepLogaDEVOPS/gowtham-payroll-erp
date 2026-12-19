@@ -40,6 +40,22 @@ interface State {
 }
 
 const toastTimeouts = new Map<string, ReturnType<typeof setTimeout>>()
+const pendingAutoDismissIds = new Set<string>()
+let autoDismissTimer: ReturnType<typeof setTimeout> | null = null
+
+const clearAutoDismissTimer = () => {
+  if (autoDismissTimer !== null) {
+    clearTimeout(autoDismissTimer)
+    autoDismissTimer = null
+  }
+}
+
+export const clearAllToastTimers = () => {
+  clearAutoDismissTimer()
+  pendingAutoDismissIds.clear()
+  toastTimeouts.forEach((timeout) => clearTimeout(timeout))
+  toastTimeouts.clear()
+}
 
 const addToRemoveQueue = (toastId: string) => {
   if (toastTimeouts.has(toastId)) return
@@ -75,25 +91,66 @@ function dispatch(action: Action) {
   listeners.forEach((listener) => { listener(memoryState) })
 }
 
-type Toast = Omit<ToasterToast, "id">
+type Toast = Omit<ToasterToast, "id"> & {
+  autoDismissMs?: number
+}
 
-function toast({ ...props }: Toast) {
+function toast({ autoDismissMs, ...props }: Toast) {
   const id = genId()
   const update = (props: ToasterToast) => dispatch({ type: "UPDATE_TOAST", toast: { ...props, id } })
-  const dismiss = () => dispatch({ type: "DISMISS_TOAST", toastId: id })
-  dispatch({ type: "ADD_TOAST", toast: { ...props, id, open: true, onOpenChange: (open) => { if (!open) dismiss() } } })
+  const dismiss = () => {
+    pendingAutoDismissIds.delete(id)
+    dispatch({ type: "DISMISS_TOAST", toastId: id })
+  }
+  const duration = props.duration ?? autoDismissMs
+  dispatch({
+    type: "ADD_TOAST",
+    toast: {
+      ...props,
+      ...(duration !== undefined ? { duration } : {}),
+      id,
+      open: true,
+      onOpenChange: (open) => {
+        if (!open) dismiss()
+      },
+    },
+  })
+
+  if (autoDismissMs !== undefined && autoDismissMs > 0) {
+    clearAutoDismissTimer()
+    pendingAutoDismissIds.add(id)
+    autoDismissTimer = setTimeout(() => {
+      autoDismissTimer = null
+      const idsToDismiss = Array.from(pendingAutoDismissIds)
+      pendingAutoDismissIds.clear()
+      idsToDismiss.forEach((toastId) => {
+        dispatch({ type: "DISMISS_TOAST", toastId })
+      })
+    }, autoDismissMs)
+  }
+
   return { id, dismiss, update }
+}
+
+export function subscribeToasts(listener: (state: State) => void): () => void {
+  listeners.push(listener)
+  listener(memoryState)
+  return () => {
+    const index = listeners.indexOf(listener)
+    if (index > -1) listeners.splice(index, 1)
+    if (listeners.length === 0) {
+      clearAllToastTimers()
+    }
+  }
+}
+
+export function getToastState(): State {
+  return memoryState
 }
 
 function useToast() {
   const [state, setState] = React.useState<State>(memoryState)
-  React.useEffect(() => {
-    listeners.push(setState)
-    return () => {
-      const index = listeners.indexOf(setState)
-      if (index > -1) listeners.splice(index, 1)
-    }
-  }, [state])
+  React.useEffect(() => subscribeToasts(setState), [])
   return { ...state, toast, dismiss: (toastId?: string) => dispatch({ type: "DISMISS_TOAST", toastId }) }
 }
 

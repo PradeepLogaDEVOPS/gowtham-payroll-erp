@@ -322,7 +322,7 @@ export function AttendanceCorrectionDialog({
                   value={newInTime}
                   onChange={(e) => setNewInTime(e.target.value)}
                   className="text-xs h-9 font-mono"
-                  disabled={['A', 'WO', 'PL', 'SL', 'CL', 'H', 'LWP'].includes(newStatus)}
+                  disabled={['A', 'WO', 'CO', 'PL', 'SL', 'CL', 'H', 'LWP'].includes(newStatus)}
                 />
               </div>
 
@@ -347,7 +347,7 @@ export function AttendanceCorrectionDialog({
                   value={newOutTime}
                   onChange={(e) => setNewOutTime(e.target.value)}
                   className="text-xs h-9 font-mono"
-                  disabled={['A', 'WO', 'PL', 'SL', 'CL', 'H', 'LWP'].includes(newStatus)}
+                  disabled={['A', 'WO', 'CO', 'PL', 'SL', 'CL', 'H', 'LWP'].includes(newStatus)}
                 />
               </div>
 
@@ -361,7 +361,7 @@ export function AttendanceCorrectionDialog({
                   value={newBreakMinutes}
                   onChange={(e) => setNewBreakMinutes(parseInt(e.target.value, 10) || 0)}
                   className="text-xs h-9 font-mono"
-                  disabled={['A', 'WO', 'PL', 'SL', 'CL', 'H', 'LWP'].includes(newStatus)}
+                  disabled={['A', 'WO', 'CO', 'PL', 'SL', 'CL', 'H', 'LWP'].includes(newStatus)}
                 />
               </div>
             </div>

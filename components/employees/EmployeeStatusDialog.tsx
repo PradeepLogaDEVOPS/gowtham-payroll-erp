@@ -27,6 +27,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { toast } from '@/components/ui/use-toast';
+import { showEmployeeSuccessToast } from '@/components/employees/employeeToast';
 
 interface EmployeeStatusDialogProps {
   open: boolean;
@@ -83,7 +84,7 @@ export function EmployeeStatusDialog({
         updatedBy: user.uid,
       });
 
-      toast({
+      showEmployeeSuccessToast({
         title: `Employee ${ACTION_LABELS[values.newStatus].toLowerCase()}d`,
         description: `${employee.name} has been ${ACTION_LABELS[values.newStatus].toLowerCase()}d.`,
       });

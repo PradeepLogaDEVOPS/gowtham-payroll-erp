@@ -2,7 +2,6 @@
 
 import { useState, useEffect } from 'react';
 import { useParams, useRouter } from 'next/navigation';
-import { getSupabaseBrowserClient } from '@/lib/supabase/client';
 import { useAuth } from '@/lib/hooks/useAuth';
 import { canViewSensitivePii } from '@/lib/auth/roles';
 import {
@@ -93,14 +92,16 @@ export default function EmployeeDetailPage() {
 
   const canReveal = canViewSensitivePii(userDoc?.role);
 
-  async function loadData() {
+  async function loadData(signal?: AbortSignal) {
     setLoading(true);
     try {
       // 1. Primary path: Fetch from SQLite API
       const [empRes, clientsRes] = await Promise.all([
-        fetch(`/api/v1/employees?id=${encodeURIComponent(id)}`),
-        fetch(`/api/v1/clients`),
+        fetch(`/api/v1/employees?id=${encodeURIComponent(id)}`, { signal }),
+        fetch(`/api/v1/clients`, { signal }),
       ]);
+
+      if (signal?.aborted) return;
 
       let empData: any = null;
       if (empRes.ok) {
@@ -108,12 +109,12 @@ export default function EmployeeDetailPage() {
         empData = json.employee || json.employees?.[0];
       }
 
-      if (clientsRes.ok) {
+      if (clientsRes.ok && !signal?.aborted) {
         const cJson = await clientsRes.json();
         setClients(cJson.clients || []);
       }
 
-      if (empData) {
+      if (empData && !signal?.aborted) {
         const d = empData;
         setEmployee({
           id: d.id,
@@ -167,7 +168,7 @@ export default function EmployeeDetailPage() {
       try {
         const { localStore } = await import('@/lib/local/store');
         const localDoc = localStore.getDoc('employees', id);
-        if (localDoc) {
+        if (localDoc && !signal?.aborted) {
           setEmployee(localDoc as Employee);
           return;
         }
@@ -175,16 +176,24 @@ export default function EmployeeDetailPage() {
         // ignore
       }
 
-      router.replace('/employees');
-    } catch {
-      router.replace('/employees');
+      if (!signal?.aborted) {
+        router.replace('/employees');
+      }
+    } catch (err: any) {
+      if (err?.name !== 'AbortError' && !signal?.aborted) {
+        router.replace('/employees');
+      }
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) {
+        setLoading(false);
+      }
     }
   }
 
   useEffect(() => {
-    loadData();
+    const controller = new AbortController();
+    loadData(controller.signal);
+    return () => controller.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
@@ -356,8 +365,8 @@ export default function EmployeeDetailPage() {
               </CardHeader>
               <CardContent className="space-y-0">
                 <InfoRow fieldNo={1} label="Sl No" value={employee.slNo ? `#${employee.slNo}` : '—'} />
-                <InfoRow fieldNo={2} label="Employee ID" value={employee.employeeCode || employee.employeeId} isMono />
-                <InfoRow fieldNo={3} label="OLD CODE" value={employee.oldCode} isMono />
+                <InfoRow fieldNo={2} label="ERP Employee ID" value={employee.employeeCode || employee.employeeId} isMono />
+                <InfoRow fieldNo={3} label="Client ID (Legacy Ref)" value={employee.oldCode} isMono />
                 <InfoRow fieldNo={5} label="Employee Name" value={employee.name} />
                 <InfoRow fieldNo={6} label="Gender" value={employee.gender ? employee.gender.toUpperCase() : '—'} />
                 <InfoRow fieldNo={7} label="DOB (Date of Birth)" value={employee.dateOfBirth || employee.dob} />

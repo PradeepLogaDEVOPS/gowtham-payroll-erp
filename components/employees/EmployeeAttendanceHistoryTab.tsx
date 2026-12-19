@@ -24,8 +24,10 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { useToast } from '@/components/ui/use-toast';
+import { showEmployeeSuccessToast } from '@/components/employees/employeeToast';
 import type { Employee, DailyAttendanceRecord, AttendanceCode } from '@/lib/types/domain';
 import { exportIndividualEmployeeAttendanceExcel } from '@/lib/excel/attendanceExport';
+import { calculatePresentDays, calculatePayableDays } from '@/lib/attendance/calculations';
 
 interface EmployeeAttendanceHistoryTabProps {
   employeeId: string;
@@ -93,12 +95,17 @@ export function EmployeeAttendanceHistoryTab({
     const month = parseInt(mStr, 10);
     const daysInMonth = new Date(year, month, 0).getDate();
 
-    let presentDays = 0;
+    let purePresentDays = 0;
+    let compensatoryOffs = 0;
+    let casualLeaves = 0;
     let absentDays = 0;
     let halfDays = 0;
     let leaveDays = 0;
     let weeklyOffs = 0;
     let holidays = 0;
+    let nationalHolidays = 0;
+    let festivalHolidays = 0;
+    let compensatoryHolidays = 0;
     let totalWorkingHours = 0;
     let totalOvertimeHours = 0;
 
@@ -108,7 +115,14 @@ export function EmployeeAttendanceHistoryTab({
 
       switch (r.status) {
         case 'P':
-          presentDays++;
+          purePresentDays++;
+          break;
+        case 'CO':
+          compensatoryOffs++;
+          break;
+        case 'CL':
+          casualLeaves++;
+          leaveDays++;
           break;
         case 'A':
           absentDays++;
@@ -118,8 +132,8 @@ export function EmployeeAttendanceHistoryTab({
           break;
         case 'PL':
         case 'SL':
-        case 'CL':
         case 'LWP':
+        case 'L':
           leaveDays++;
           break;
         case 'WO':
@@ -127,14 +141,41 @@ export function EmployeeAttendanceHistoryTab({
           break;
         case 'H':
         case 'PH':
-        case 'NH':
           holidays++;
+          break;
+        case 'NH':
+          nationalHolidays++;
+          break;
+        case 'FH':
+          festivalHolidays++;
+          break;
+        case 'CHD':
+          compensatoryHolidays++;
           break;
       }
     }
 
-    const totalPayableDays =
-      presentDays + halfDays * 0.5 + leaveDays + weeklyOffs + holidays;
+    const presentDays = calculatePresentDays({
+      presentDays: purePresentDays,
+      compensatoryOffs,
+      casualLeaves,
+      halfDays,
+      compensatoryHolidays,
+      nationalHolidays,
+      festivalHolidays,
+    });
+
+    // FINAL PAYABLE DAYS BUSINESS RULE: Present Days + PH (WO, Absent & LWP excluded)
+    const totalPayableDays = calculatePayableDays({
+      presentDays: purePresentDays,
+      compensatoryOffs,
+      casualLeaves,
+      publicHolidays: holidays,
+      nationalHolidays,
+      festivalHolidays,
+      compensatoryHolidays,
+      halfDays,
+    });
 
     return {
       daysInMonth,
@@ -196,7 +237,7 @@ export function EmployeeAttendanceHistoryTab({
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
 
-      toast({
+      showEmployeeSuccessToast({
         title: 'Export Complete',
         description: `Exported attendance register for ${employee.name}.`,
       });

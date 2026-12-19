@@ -12,9 +12,14 @@ import {
   BLOOD_GROUPS,
   EMPLOYEE_STATUSES,
 } from '@/lib/validations/employee';
-import { getNextEmployeeCode } from '@/lib/supabase/counters';
+import { getNextEmployeeCode } from '@/lib/local/counters';
 import { calculateTenure } from '@/lib/security/masking';
 import type { ClientCompany, Employee } from '@/lib/types/domain';
+import {
+  flagToFormValue,
+  formValueToFlag,
+  resolveEmployeeStatutoryApplicability,
+} from '@/lib/payroll/applicability';
 import {
   Dialog,
   DialogContent,
@@ -43,6 +48,7 @@ import {
 } from '@/components/ui/select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { toast } from '@/components/ui/use-toast';
+import { showEmployeeSuccessToast } from '@/components/employees/employeeToast';
 import {
   User,
   Briefcase,
@@ -57,7 +63,8 @@ interface EmployeeFormDialogProps {
   onOpenChange: (open: boolean) => void;
   employee?: Employee | null;
   clients: ClientCompany[];
-  onSaved?: () => void;
+  defaultClientId?: string;
+  onSaved?: (savedEmployee?: any, isEdit?: boolean) => void;
 }
 
 export function EmployeeFormDialog({
@@ -65,6 +72,7 @@ export function EmployeeFormDialog({
   onOpenChange,
   employee,
   clients,
+  defaultClientId,
   onSaved,
 }: EmployeeFormDialogProps) {
   const { user } = useAuth();
@@ -106,6 +114,8 @@ export function EmployeeFormDialog({
       esiNumber: '',
       uan: '',
       pfNo: '',
+      pfApplicable: 'inherit',
+      esiApplicable: 'inherit',
       presentAddress: '',
       permanentAddress: '',
       reportingHead: '',
@@ -117,6 +127,20 @@ export function EmployeeFormDialog({
   const { watch, setValue } = form;
   const dojWatch = watch('dateOfJoining');
   const relievingWatch = watch('relievingDate');
+  const clientWatch = watch('currentClientId');
+
+  // Auto-generate client-specific ERP Employee ID when client selection changes in Add mode
+  useEffect(() => {
+    if (!open || isEdit || !clientWatch) return;
+    fetch(`/api/v1/employees?nextCode=true&clientId=${encodeURIComponent(clientWatch)}`)
+      .then((r) => r.json())
+      .then((json) => {
+        if (json?.ok && json.nextCode) {
+          setValue('employeeCode', json.nextCode, { shouldValidate: true });
+        }
+      })
+      .catch(() => {});
+  }, [open, isEdit, clientWatch, setValue]);
 
   // Auto-calculate tenure when DOJ or Relieving date changes
   useEffect(() => {
@@ -166,6 +190,8 @@ export function EmployeeFormDialog({
         esiNumber: employee.esiNumber ?? employee.esiNo ?? '',
         uan: employee.uan ?? employee.uanNo ?? '',
         pfNo: employee.pfNo ?? '',
+        pfApplicable: flagToFormValue(employee.pfApplicable),
+        esiApplicable: flagToFormValue(employee.esiApplicable),
         presentAddress: employee.presentAddress ?? employee.address ?? '',
         permanentAddress: employee.permanentAddress ?? employee.address ?? '',
         reportingHead: employee.reportingHead ?? '',
@@ -177,7 +203,7 @@ export function EmployeeFormDialog({
         slNo: undefined,
         employeeCode: '',
         oldCode: '',
-        currentClientId: clients[0]?.id ?? '',
+        currentClientId: defaultClientId && defaultClientId !== 'all' ? defaultClientId : '',
         name: '',
         gender: '',
         dateOfBirth: '',
@@ -212,16 +238,37 @@ export function EmployeeFormDialog({
         remarks: '',
         address: '',
       });
+
+      // Automatically pre-fill the next sequential ERP Employee ID if a default client is selected
+      if (open && defaultClientId && defaultClientId !== 'all') {
+        fetch(`/api/v1/employees?nextCode=true&clientId=${encodeURIComponent(defaultClientId)}`)
+          .then((r) => r.json())
+          .then((json) => {
+            if (json?.ok && json.nextCode) {
+              setValue('employeeCode', json.nextCode, { shouldValidate: true });
+            }
+          })
+          .catch(() => {});
+      }
     }
     setActiveTab('basic');
-  }, [employee, open, clients, form]);
+  }, [employee, open, clients, defaultClientId, form, setValue]);
 
   async function handleAutoGenerateCode() {
     try {
+      const currentCid = form.getValues('currentClientId');
+      if (currentCid) {
+        const res = await fetch(`/api/v1/employees?nextCode=true&clientId=${encodeURIComponent(currentCid)}`);
+        const json = await res.json().catch(() => null);
+        if (res.ok && json?.ok && json.nextCode) {
+          setValue('employeeCode', json.nextCode, { shouldValidate: true });
+          return;
+        }
+      }
       const code = await getNextEmployeeCode();
       setValue('employeeCode', code, { shouldValidate: true });
     } catch {
-      setValue('employeeCode', `EMP-${Date.now().toString().slice(-5)}`);
+      setValue('employeeCode', 'EMP0001', { shouldValidate: true });
     }
   }
 
@@ -279,6 +326,8 @@ export function EmployeeFormDialog({
         esi_number: values.esiNumber || null,
         uan: values.uan || null,
         pf_number: values.pfNo || null,
+        pf_applicable: formValueToFlag(values.pfApplicable),
+        esi_applicable: formValueToFlag(values.esiApplicable),
         present_address: values.presentAddress || null,
         permanent_address: values.permanentAddress || null,
         qualification: values.qualification || null,
@@ -324,7 +373,7 @@ export function EmployeeFormDialog({
           updatedAt: now,
           updatedBy: userUid,
         });
-        toast({ title: 'Employee updated', description: `${values.name} (${cleanCode}) updated successfully.` });
+        showEmployeeSuccessToast({ title: 'Employee updated', description: `${values.name} (${cleanCode}) updated successfully.` });
       } else {
         localStore.setDoc('employees', empId, {
           id: empId,
@@ -341,12 +390,12 @@ export function EmployeeFormDialog({
           updatedBy: userUid,
         });
 
-        toast({ title: 'Employee added', description: `${values.name} (${cleanCode}) created successfully.` });
+        showEmployeeSuccessToast({ title: 'Employee added', description: `${values.name} (${cleanCode}) created successfully.` });
       }
 
       invalidateEmployeesCache();
       onOpenChange(false);
-      onSaved?.();
+      onSaved?.(saved, isEdit);
     } catch (err) {
       toast({
         variant: 'destructive',
@@ -458,12 +507,13 @@ export function EmployeeFormDialog({
                     name="employeeCode"
                     render={({ field }) => (
                       <FormItem>
-                        <FormLabel className="text-xs font-semibold">2. Employee ID *</FormLabel>
+                        <FormLabel className="text-xs font-semibold">2. ERP Employee ID (Auto-Generated) *</FormLabel>
                         <div className="flex gap-1.5">
                           <FormControl>
                             <Input
-                              placeholder="e.g. GE-EMP-0001"
-                              className="font-mono text-xs uppercase"
+                              placeholder="Auto-generated from company"
+                              className="font-mono text-xs uppercase bg-slate-50 text-slate-700 cursor-not-allowed"
+                              readOnly
                               {...field}
                             />
                           </FormControl>
@@ -474,7 +524,7 @@ export function EmployeeFormDialog({
                               size="sm"
                               onClick={handleAutoGenerateCode}
                               className="shrink-0 text-xs px-2.5 h-10"
-                              title="Auto-generate sequential code"
+                              title="Auto-generate next sequential ERP ID"
                             >
                               <Sparkles className="h-3.5 w-3.5 text-blue-600" />
                             </Button>
@@ -491,10 +541,13 @@ export function EmployeeFormDialog({
                     name="oldCode"
                     render={({ field }) => (
                       <FormItem>
-                        <FormLabel className="text-xs font-semibold">3. OLD CODE</FormLabel>
+                        <FormLabel className="text-xs font-semibold">3. Client Employee ID / Legacy Ref (Optional)</FormLabel>
                         <FormControl>
-                          <Input placeholder="Legacy code if any" className="text-xs font-mono" {...field} />
+                          <Input placeholder="e.g. GE3P0007 (optional legacy client ID)" className="text-xs font-mono" {...field} />
                         </FormControl>
+                        <FormDescription className="text-[10px] text-slate-400">
+                          Optional legacy reference. ERP uses primary ERP Employee ID above.
+                        </FormDescription>
                         <FormMessage />
                       </FormItem>
                     )}
@@ -1095,6 +1148,97 @@ export function EmployeeFormDialog({
                     )}
                   />
                 </div>
+
+                {/* PF & ESI Applicability */}
+                {(() => {
+                  const selectedCompany = clients.find((c) => c.id === clientWatch);
+                  const pfWatch = form.watch('pfApplicable');
+                  const esiWatch = form.watch('esiApplicable');
+                  const resolved = resolveEmployeeStatutoryApplicability({
+                    employeePfApplicable: formValueToFlag(pfWatch),
+                    employeeEsiApplicable: formValueToFlag(esiWatch),
+                    companyDefaultPfApplicable: selectedCompany?.defaultPfApplicable ?? null,
+                    companyDefaultEsiApplicable: selectedCompany?.defaultEsiApplicable ?? null,
+                  });
+                  const renderBadge = (val: boolean | null, source: string) => {
+                    const label = val === null ? 'Unconfigured' : val ? 'Yes' : 'No';
+                    const srcLabel =
+                      source === 'employee_override'
+                        ? 'Employee Override'
+                        : source === 'company_default'
+                        ? 'Company Default'
+                        : 'Unconfigured';
+                    const cls =
+                      val === null
+                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                        : val
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : 'bg-slate-100 text-slate-700 border-slate-200';
+                    return (
+                      <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-medium ${cls}`}>
+                        Effective: <strong>{label}</strong> ({srcLabel})
+                      </span>
+                    );
+                  };
+                  return (
+                    <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
+                      <div>
+                        <p className="text-xs font-semibold text-slate-900">PF &amp; ESI Applicability</p>
+                        <p className="text-[11px] text-slate-500">
+                          Override company defaults individually or keep Inherit Company Default.
+                        </p>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <FormField
+                          control={form.control}
+                          name="pfApplicable"
+                          render={({ field }) => (
+                            <FormItem>
+                              <FormLabel className="text-xs font-semibold">PF Applicable</FormLabel>
+                              <Select value={field.value || 'inherit'} onValueChange={field.onChange}>
+                                <FormControl>
+                                  <SelectTrigger className="h-8 text-xs bg-white">
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                </FormControl>
+                                <SelectContent>
+                                  <SelectItem value="inherit">Inherit Company Default</SelectItem>
+                                  <SelectItem value="yes">Yes (Employee Override)</SelectItem>
+                                  <SelectItem value="no">No (Employee Override)</SelectItem>
+                                </SelectContent>
+                              </Select>
+                              <div className="pt-1">{renderBadge(resolved.pfApplicable, resolved.pfSource)}</div>
+                              <FormMessage />
+                            </FormItem>
+                          )}
+                        />
+                        <FormField
+                          control={form.control}
+                          name="esiApplicable"
+                          render={({ field }) => (
+                            <FormItem>
+                              <FormLabel className="text-xs font-semibold">ESI Applicable</FormLabel>
+                              <Select value={field.value || 'inherit'} onValueChange={field.onChange}>
+                                <FormControl>
+                                  <SelectTrigger className="h-8 text-xs bg-white">
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                </FormControl>
+                                <SelectContent>
+                                  <SelectItem value="inherit">Inherit Company Default</SelectItem>
+                                  <SelectItem value="yes">Yes (Employee Override)</SelectItem>
+                                  <SelectItem value="no">No (Employee Override)</SelectItem>
+                                </SelectContent>
+                              </Select>
+                              <div className="pt-1">{renderBadge(resolved.esiApplicable, resolved.esiSource)}</div>
+                              <FormMessage />
+                            </FormItem>
+                          )}
+                        />
+                      </div>
+                    </div>
+                  );
+                })()}
               </TabsContent>
             </Tabs>
 

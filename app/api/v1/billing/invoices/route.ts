@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { ContractBillingRepository } from '@/lib/db/repositories/contractBillingRepository';
-import { requireAuth, requireRole, requireClientAccess, handleApiError } from '@/lib/auth/serverAuth';
+import { requireAuth, requireRole, requireClientAccess, resolveAuthorizedClientIds, handleApiError } from '@/lib/auth/serverAuth';
 
 export async function GET(request: NextRequest) {
   try {
@@ -22,11 +22,15 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ ok: true, invoice });
     }
 
-    if (clientId && clientId !== 'all') {
-      requireClientAccess(user, clientId);
-    }
+    const authorizedIds = resolveAuthorizedClientIds(user, clientId);
+    const effectiveClientId =
+      authorizedIds !== null && authorizedIds.length === 1 ? authorizedIds[0] : clientId;
 
-    const invoices = await billingRepo.listInvoices({ clientId, status });
+    const allInvoices = await billingRepo.listInvoices({ clientId: effectiveClientId, status });
+    const invoices =
+      authorizedIds !== null
+        ? allInvoices.filter((inv) => authorizedIds.includes(inv.client_id))
+        : allInvoices;
     return NextResponse.json({ ok: true, invoices });
   } catch (err) {
     return handleApiError(err);

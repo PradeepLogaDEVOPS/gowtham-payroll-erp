@@ -32,11 +32,8 @@ export function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
-  // Check for session cookie or authorization header (Supabase & ERP sessions)
-  const sessionCookie =
-    request.cookies.get('__session')?.value ||
-    request.cookies.get('sb-access-token')?.value ||
-    request.cookies.getAll().find((c) => c.name.startsWith('sb-') && c.name.endsWith('-auth-token'))?.value;
+  // Check for the local ERP session cookie or an API bearer token.
+  const sessionCookie = request.cookies.get('__session')?.value;
 
   const authHeader = request.headers.get('authorization');
   const hasAuth = Boolean(sessionCookie || (authHeader && authHeader.startsWith('Bearer ')));

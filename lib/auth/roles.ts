@@ -32,7 +32,7 @@ export function canViewAttendance(role: UserRole | undefined | null): boolean {
 }
 
 export function canAccessAllCompanies(role: UserRole | undefined | null): boolean {
-  return role === 'superAdmin';
+  return role === 'superAdmin' || role === 'admin';
 }
 
 export function canAccessCompany(
@@ -41,9 +41,17 @@ export function canAccessCompany(
   companyId: string
 ): boolean {
   if (!role) return false;
-  if (role === 'superAdmin') return true;
-  if (!assignedClientIds || assignedClientIds.length === 0) return true;
+  if (role === 'superAdmin' || role === 'admin') return true;
+  if (!assignedClientIds || assignedClientIds.length === 0) return false;
   return assignedClientIds.includes(companyId);
+}
+
+export function canManageUsers(role: UserRole | undefined | null): boolean {
+  return role === 'superAdmin';
+}
+
+export function canViewFullAuditLogs(role: UserRole | undefined | null): boolean {
+  return role === 'superAdmin';
 }
 
 // ─────────────────────────────────────────────────────────

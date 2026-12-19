@@ -1,8 +1,21 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
-import { EmployeeRepository } from '@/lib/db/repositories/employeeRepository';
+import { getDatabaseClient } from '@/lib/db/sqlite';
 import { ClientRepository } from '@/lib/db/repositories/clientRepository';
-import { requireAuth, requireRole, handleApiError } from '@/lib/auth/serverAuth';
+import { requireAuth, requireRole, requireClientAccess, handleApiError } from '@/lib/auth/serverAuth';
+import {
+  normalizeExcelDate,
+  normalizeGenderValue,
+  normalizeIndianMobile,
+  resolveClientCompany,
+  type ClientRef,
+} from '@/lib/validations/import';
+import {
+  deriveClientPrefix,
+  extractSequenceForPrefix,
+  formatErpEmployeeId,
+} from '@/lib/employees/idGenerator';
+import { formValueToFlag } from '@/lib/payroll/applicability';
 
 export async function POST(request: NextRequest) {
   try {
@@ -11,157 +24,312 @@ export async function POST(request: NextRequest) {
 
     const body = await request.json();
     const rawList = Array.isArray(body) ? body : Array.isArray(body.employees) ? body.employees : [];
+    const defaultClientId: string | undefined = body.defaultClientId || undefined;
+    if (defaultClientId) {
+      requireClientAccess(user, defaultClientId);
+    }
+    const duplicateMode: 'reject' | 'skip' | 'update' =
+      body.duplicateMode === 'update'
+        ? 'update'
+        : body.duplicateMode === 'reject'
+        ? 'reject'
+        : 'skip';
 
     if (rawList.length === 0) {
       return NextResponse.json({ ok: false, error: 'No employee records provided in payload.' }, { status: 400 });
     }
 
-    const clientRepo = new ClientRepository();
-    const clients = await clientRepo.list({ status: 'all' });
-    const clientLookup: Record<string, string> = {};
+    const db = getDatabaseClient();
+    const empColsRes = await db.execute({ sql: `PRAGMA table_info(employees)`, args: [] });
+    const hasAppCols =
+      empColsRes.rows.some((c: any) => c.name === 'pf_applicable') &&
+      empColsRes.rows.some((c: any) => c.name === 'esi_applicable');
+    const clientRepo = new ClientRepository(db);
+    const dbClients = await clientRepo.list({ status: 'all' });
+    const domainClients: ClientRef[] = dbClients.map((c) => ({
+      id: c.id,
+      code: c.code,
+      name: c.name,
+      employeeIdPrefix: c.employee_id_prefix,
+      status: c.status,
+    }));
 
-    for (const c of clients) {
-      clientLookup[c.id.toLowerCase()] = c.id;
-      if (c.code) clientLookup[c.code.toLowerCase().trim()] = c.id;
-      if (c.name) clientLookup[c.name.toLowerCase().trim()] = c.id;
-    }
-
-    const defaultClientId = clients.length > 0 ? clients[0].id : null;
-    const employeeRepo = new EmployeeRepository();
-
-    // Fetch existing employee codes to prevent collisions
-    const existing = await employeeRepo.list({ limit: 10000 });
-    const existingCodes = new Set<string>(
-      existing.employees.map((e) => e.employee_code.toUpperCase().trim())
-    );
-
-    let insertedCount = 0;
+    // Validate all rows first (before opening write transaction & generating ERP IDs)
     const errors: string[] = [];
+    const skippedDuplicates: string[] = [];
+    const validatedRows: Array<{
+      rowNum: number;
+      row: any;
+      targetClient: ClientRef;
+      externalCode: string;
+      name: string;
+      doj: string;
+      designation: string;
+      department: string;
+      mobile: string;
+    }> = [];
+    const seenBatchExternalCodes = new Set<string>();
 
     for (let i = 0; i < rawList.length; i++) {
       const row = rawList[i];
-      const rowNum = i + 1;
+      const rowNum = row.rowNumber || i + 1;
 
-      try {
-        const name = (row.name || row['Employee Name'] || row.Name || '').trim();
-        if (!name) {
-          errors.push(`Row ${rowNum}: Missing employee name.`);
-          continue;
-        }
+      const name = String(row.name || row['Employee Name'] || row.Name || '').trim();
+      if (!name || name.length < 2) {
+        errors.push(`Row ${rowNum}: Employee Name must be at least 2 characters.`);
+        continue;
+      }
 
-        const dateOfJoining =
-          row.date_of_joining ||
-          row.dateOfJoining ||
-          row['Date of Joining'] ||
-          row.doj ||
-          row.DOJ ||
-          new Date().toISOString().split('T')[0];
+      const dojNorm = normalizeExcelDate(
+        row.date_of_joining || row.dateOfJoining || row['Date of Joining'] || row.doj || row.DOJ
+      );
+      if (!dojNorm.value || !dojNorm.valid) {
+        errors.push(`Row ${rowNum}: Valid Date of Joining (DOJ) is required.`);
+        continue;
+      }
 
-        const designation = (row.designation || row.Designation || 'Staff').trim();
-        const department = (row.department || row.Department || 'Operations').trim();
-        const mobile = String(row.mobile || row.Mobile || '9840000000').replace(/\D/g, '').slice(-10);
+      const designation = String(row.designation || row.Designation || '').trim();
+      if (!designation) {
+        errors.push(`Row ${rowNum}: Designation is required.`);
+        continue;
+      }
 
-        // Resolve client ID
-        const companyRaw = String(
-          row.current_client_id ||
-          row.currentClientId ||
-          row.companyName ||
-          row['Company Name'] ||
-          row.clientCode ||
-          row['Client Code'] ||
+      const department = String(row.department || row.Department || '').trim();
+      if (!department) {
+        errors.push(`Row ${rowNum}: Department is required.`);
+        continue;
+      }
+
+      const mobile = normalizeIndianMobile(row.mobile || row['Mobile Number'] || row.Mobile || '');
+      if (mobile && !/^[6-9]\d{9}$/.test(mobile)) {
+        errors.push(`Row ${rowNum}: Invalid Mobile Number "${mobile}". Must be a 10-digit Indian mobile number starting with 6–9, or leave blank.`);
+        continue;
+      }
+
+      const clientRes = resolveClientCompany(
+        {
+          clientCode: row.clientCode || row['Client Code'] || row.current_client_id || row.currentClientId,
+          companyName: row.companyName || row['Company Name'] || row.currentClientName,
+        },
+        domainClients,
+        defaultClientId
+      );
+
+      if (!clientRes.ok || !clientRes.client) {
+        errors.push(`Row ${rowNum}: ${clientRes.error || 'Could not resolve valid active Client Company.'}`);
+        continue;
+      }
+
+      const targetClient = clientRes.client;
+      requireClientAccess(user, targetClient.id);
+
+      // Excel Employee ID goes to old_code; ERP Employee ID is ALWAYS generated by the ERP.
+      // Blank or duplicate source IDs never prevent valid imports.
+      const externalCode = String(
+        row.old_code ||
+          row.oldCode ||
+          row['Old Employee Code'] ||
+          row['OLD CODE'] ||
+          row.employee_code ||
+          row.employeeCode ||
+          row.employeeId ||
+          row['ERP Employee ID'] ||
+          row['Employee ID'] ||
           ''
-        ).toLowerCase().trim();
+      )
+        .trim()
+        .toUpperCase();
 
-        const clientId = clientLookup[companyRaw] || defaultClientId;
+      validatedRows.push({
+        rowNum,
+        row,
+        targetClient,
+        externalCode,
+        name,
+        doj: dojNorm.value,
+        designation,
+        department,
+        mobile,
+      });
+    }
 
-        // Resolve code
-        let code = String(row.employee_code || row.employeeCode || row.employeeId || row['Employee ID'] || '').trim().toUpperCase();
-        if (code && existingCodes.has(code)) {
-          // Check if it already exists; if so, update or generate new
-          const existingEmp = await employeeRepo.findByCode(code);
-          if (existingEmp) {
-            // Update existing
-            await employeeRepo.update(existingEmp.id, {
-              name,
-              current_client_id: clientId,
-              designation,
-              department,
-              mobile: mobile || existingEmp.mobile,
-              work_location: row.work_location || row.workLocation || row.location || row['Location'] || existingEmp.work_location,
-              status: (row.status || row.Status || existingEmp.status || 'active').toLowerCase(),
+    let insertedCount = 0;
+    let updatedCount = 0;
+
+    if (validatedRows.length > 0) {
+      // Open atomic write transaction AFTER validation succeeds so sequence generation is concurrency-safe
+      // and rolled-back failures never leave orphaned sequence records.
+      const tx = await db.transaction('write');
+      try {
+        const existingRes = await tx.execute(
+          'SELECT id, employee_code, old_code, name, current_client_id FROM employees'
+        );
+        const globalUsedCodes = new Set<string>();
+        const existingByClientOldCode = new Map<string, { id: string; employee_code: string; name: string }>();
+        const prefixMaxSeq = new Map<string, number>();
+
+        for (const r of existingRes.rows) {
+          const erpCode = String(r.employee_code || '').trim().toUpperCase();
+          if (erpCode) globalUsedCodes.add(erpCode);
+
+          const oldCodeVal = String(r.old_code || '').trim().toUpperCase();
+          const cid = String(r.current_client_id || '');
+          if (oldCodeVal && cid) {
+            existingByClientOldCode.set(`${cid}::${oldCodeVal}`, {
+              id: String(r.id),
+              employee_code: erpCode,
+              name: String(r.name || ''),
             });
-            insertedCount++;
-            continue;
           }
         }
 
-        if (!code) {
-          code = await employeeRepo.generateNextCode();
+        const allocateNextErpId = (client: ClientRef): string => {
+          const prefix = deriveClientPrefix(client.name, client.employeeIdPrefix, client.code);
+          let maxSeq = prefixMaxSeq.get(prefix);
+          if (maxSeq === undefined) {
+            maxSeq = 0;
+            for (const used of globalUsedCodes) {
+              const seq = extractSequenceForPrefix(used, prefix);
+              if (seq > maxSeq) maxSeq = seq;
+            }
+          }
+          let nextSeq = maxSeq + 1;
+          let candidate = formatErpEmployeeId(prefix, nextSeq);
+          while (globalUsedCodes.has(candidate)) {
+            nextSeq++;
+            candidate = formatErpEmployeeId(prefix, nextSeq);
+          }
+          prefixMaxSeq.set(prefix, nextSeq);
+          globalUsedCodes.add(candidate);
+          return candidate;
+        };
+
+        const now = new Date().toISOString();
+
+        for (let i = 0; i < validatedRows.length; i++) {
+          const item = validatedRows[i];
+          const { row, targetClient, externalCode, name, doj, designation, department, mobile } = item;
+
+          // Generate new unique client-specific ERP Employee ID inside transaction
+          const newErpCode = allocateNextErpId(targetClient);
+          const empId = `emp_${Date.now()}_${Math.random().toString(36).substring(2, 7)}_${i}`;
+          const depId = `dep_${Date.now()}_${Math.random().toString(36).substring(2, 6)}_${i}`;
+
+          const genderNorm = normalizeGenderValue(row.gender || row.Gender || '');
+          const cleanStatus = String(row.status || row['Employment Status'] || row.Status || 'active').toLowerCase().trim();
+          const status = ['active', 'inactive', 'resigned', 'relieved', 'archived'].includes(cleanStatus)
+            ? cleanStatus
+            : 'active';
+
+          const actualGrossSalary =
+            row.actual_gross_salary_paise !== undefined
+              ? Number(row.actual_gross_salary_paise)
+              : row.actualGrossSalary
+              ? Math.round(Number(String(row.actualGrossSalary).replace(/[^0-9.]/g, '')) * 100)
+              : row['Actual Gross Salary / Rate']
+              ? Math.round(Number(String(row['Actual Gross Salary / Rate']).replace(/[^0-9.]/g, '')) * 100)
+              : 0;
+
+          const dobVal = normalizeExcelDate(row.date_of_birth || row.dateOfBirth || row['Date of Birth'] || row.dob || row.DOB).value || null;
+          const noticeVal = normalizeExcelDate(row.notice_given_date || row.noticeGivenDate || row['Notice Given Date']).value || null;
+          const spotVal = normalizeExcelDate(row.spot_resignation_date || row.spotResignationDate || row['Spot Resignation Letter Date']).value || null;
+          const relievingVal = normalizeExcelDate(row.relieving_date || row.relievingDate || row['Relieving Date']).value || null;
+          const pfAppVal = formValueToFlag(row.pf_applicable ?? row.pfApplicable ?? row['PF Applicable']);
+          const esiAppVal = formValueToFlag(row.esi_applicable ?? row.esiApplicable ?? row['ESI Applicable']);
+
+          await tx.execute({
+            sql: `INSERT INTO employees (
+              id, employee_code, old_code, current_client_id, name, gender, date_of_birth, date_of_joining,
+              father_name, husband_name, designation, department, work_location, mobile, email,
+              pan, aadhar_card, blood_group, bank_account_no, ifsc_code, bank_name,
+              esi_number, uan, pf_number, present_address, permanent_address, qualification,
+              reporting_head, status, actual_gross_salary_paise, notice_given_date, spot_resignation_date,
+              relieving_date, reason_for_leaving, remarks, created_at, updated_at${hasAppCols ? ', pf_applicable, esi_applicable' : ''}
+            ) VALUES (
+              ?, ?, ?, ?, ?, ?, ?, ?,
+              ?, ?, ?, ?, ?, ?, ?,
+              ?, ?, ?, ?, ?, ?,
+              ?, ?, ?, ?, ?, ?,
+              ?, ?, ?, ?, ?,
+              ?, ?, ?, ?, ?${hasAppCols ? ', ?, ?' : ''}
+            )`,
+            args: [
+              empId,
+              newErpCode,
+              externalCode || null,
+              targetClient.id,
+              name,
+              genderNorm.value,
+              dobVal,
+              doj,
+              row.father_name || row.fatherName || row['Father Name'] || null,
+              row.husband_name || row.husbandName || row['Husband Name'] || null,
+              designation,
+              department,
+              row.work_location || row.workLocation || row.location || row['Location'] || null,
+              mobile,
+              (row.email || row.Email || '').toLowerCase().trim() || null,
+              (row.pan || row.panNo || row['PAN No'] || row.PAN || '').toUpperCase().trim() || null,
+              row.aadhar_card || row.aadharCard || row['AADHAR CARD'] || null,
+              row.blood_group || row.bloodGroup || row['Blood Group'] || null,
+              row.bank_account_no || row.bankAccountNo || row['Bank Account No'] || null,
+              (row.ifsc_code || row.ifscCode || row['IFSC Code'] || '').toUpperCase().trim() || null,
+              row.bank_name || row.bankName || row['Bank Name'] || null,
+              row.esi_number || row.esiNumber || row.esiNo || row['ESI No'] || null,
+              row.uan || row.uanNo || row['UAN No'] || null,
+              row.pf_number || row.pfNo || row['PF No'] || null,
+              row.present_address || row.presentAddress || row.address || row['Present Address'] || null,
+              row.permanent_address || row.permanentAddress || row['Permanent Address'] || null,
+              row.qualification || row.Qualification || null,
+              row.reporting_head || row.reportingHead || row['Reporting Head'] || null,
+              status,
+              isNaN(actualGrossSalary) ? 0 : actualGrossSalary,
+              noticeVal,
+              spotVal,
+              relievingVal,
+              row.reason_for_leaving || row.reasonForLeaving || row['Reason For Leaving'] || null,
+              row.remarks || row.Remarks || null,
+              now,
+              now,
+              ...(hasAppCols ? [pfAppVal, esiAppVal] : []),
+            ],
+          });
+
+          await tx.execute({
+            sql: `INSERT INTO employee_deployments
+                  (id, employee_id, client_id, location, designation, department, start_date, status, transfer_reason, created_at, updated_at)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, 'active', 'Imported from Excel', ?, ?)`,
+            args: [
+              depId,
+              empId,
+              targetClient.id,
+              row.work_location || row.workLocation || row.location || row['Location'] || 'Main Site',
+              designation,
+              department,
+              doj,
+              now,
+              now,
+            ],
+          });
+
+          insertedCount++;
         }
-        existingCodes.add(code);
 
-        const cleanGender = String(row.gender || row.Gender || '').toLowerCase().trim();
-        const gender = cleanGender.startsWith('m') ? 'male' : cleanGender.startsWith('f') ? 'female' : 'other';
-
-        const cleanStatus = String(row.status || row.Status || 'active').toLowerCase().trim();
-        const status = ['active', 'inactive', 'resigned', 'relieved', 'archived'].includes(cleanStatus) ? cleanStatus : 'active';
-
-        const actualGrossSalary = row.actual_gross_salary_paise !== undefined
-          ? Number(row.actual_gross_salary_paise)
-          : row.actualGrossSalary
-          ? Math.round(Number(row.actualGrossSalary) * 100)
-          : row['Actual Gross Salary / Rate']
-          ? Math.round(Number(String(row['Actual Gross Salary / Rate']).replace(/[^0-9.]/g, '')) * 100)
-          : 0;
-
-        await employeeRepo.create({
-          employee_code: code,
-          old_code: row.old_code || row.oldCode || row['OLD CODE'] || null,
-          current_client_id: clientId,
-          name,
-          gender,
-          date_of_birth: row.date_of_birth || row.dateOfBirth || row.dob || row.DOB || null,
-          date_of_joining: dateOfJoining,
-          father_name: row.father_name || row.fatherName || row['Father Name'] || null,
-          husband_name: row.husband_name || row.husbandName || row['Husband Name'] || null,
-          designation,
-          department,
-          work_location: row.work_location || row.workLocation || row.location || row['Location'] || null,
-          mobile: mobile || '9840000000',
-          email: row.email || row.Email || null,
-          pan: row.pan || row.panNo || row['PAN No'] || row.PAN || null,
-          aadhar_card: row.aadhar_card || row.aadharCard || row['AADHAR CARD'] || null,
-          blood_group: row.blood_group || row.bloodGroup || row['Blood Group'] || null,
-          bank_account_no: row.bank_account_no || row.bankAccountNo || row['Bank Account No'] || null,
-          ifsc_code: row.ifsc_code || row.ifscCode || row['IFSC Code'] || null,
-          bank_name: row.bank_name || row.bankName || row['Bank Name'] || null,
-          esi_number: row.esi_number || row.esiNumber || row.esiNo || row['ESI No'] || null,
-          uan: row.uan || row.uanNo || row['UAN No'] || null,
-          pf_number: row.pf_number || row.pfNo || row['PF No'] || null,
-          present_address: row.present_address || row.presentAddress || row.address || row['Present Address'] || null,
-          permanent_address: row.permanent_address || row.permanentAddress || row['Permanent Address'] || null,
-          qualification: row.qualification || row.Qualification || null,
-          reporting_head: row.reporting_head || row.reportingHead || row['Reporting Head'] || null,
-          status: status as any,
-          actual_gross_salary_paise: isNaN(actualGrossSalary) ? 0 : actualGrossSalary,
-          notice_given_date: row.notice_given_date || row.noticeGivenDate || row['Notice Given Date'] || null,
-          spot_resignation_date: row.spot_resignation_date || row.spotResignationDate || row['Spot Resignation Letter Date'] || null,
-          relieving_date: row.relieving_date || row.relievingDate || row['Relieving Date'] || null,
-          reason_for_leaving: row.reason_for_leaving || row.reasonForLeaving || row['Reason For Leaving'] || null,
-          remarks: row.remarks || row.Remarks || null,
-        });
-
-        insertedCount++;
-      } catch (err) {
-        errors.push(`Row ${rowNum}: ${err instanceof Error ? err.message : 'Unknown error'}`);
+        await tx.commit();
+      } catch (txErr) {
+        await tx.rollback().catch(() => {});
+        throw txErr;
       }
     }
 
     return NextResponse.json({
       ok: true,
-      count: insertedCount,
+      count: insertedCount + updatedCount,
+      insertedCount,
+      updatedCount,
+      skippedDuplicatesCount: skippedDuplicates.length,
       total: rawList.length,
-      errors: errors.slice(0, 20),
+      errors: [...errors, ...skippedDuplicates].slice(0, 50),
     });
   } catch (err) {
     return handleApiError(err);

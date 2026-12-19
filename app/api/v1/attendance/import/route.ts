@@ -3,12 +3,13 @@ import type { NextRequest } from 'next/server';
 import { AttendanceRepository } from '@/lib/db/repositories/attendanceRepository';
 import { EmployeeRepository } from '@/lib/db/repositories/employeeRepository';
 import { ClientRepository } from '@/lib/db/repositories/clientRepository';
-import { requireAuth, requireRole, requireClientAccess, handleApiError } from '@/lib/auth/serverAuth';
+import { requireAuth, requireRole, requireClientAccess, resolveAuthorizedClientIds, handleApiError } from '@/lib/auth/serverAuth';
 import type { AttendanceCode } from '@/lib/types/domain';
-import { normalizeTime } from '@/lib/excel/attendanceImport';
+import { normalizeTime, createAttendanceEmployeeMatcher } from '@/lib/excel/attendanceImport';
 import { calculateAttendanceHours } from '@/lib/attendance/calculations';
+import { ATTENDANCE_CODE_ENUM } from '@/lib/validations/attendance';
 
-const ALLOWED_STATUSES: AttendanceCode[] = ['P', 'A', 'HD', 'WO', 'PL', 'SL', 'CL', 'H', 'PH', 'NH', 'LWP', 'CO', 'UNMARKED'];
+const ALLOWED_STATUSES: AttendanceCode[] = [...ATTENDANCE_CODE_ENUM];
 
 export async function GET(request: NextRequest) {
   try {
@@ -16,12 +17,16 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url);
     const clientId = searchParams.get('clientId') || undefined;
 
-    if (clientId && clientId !== 'all') {
-      requireClientAccess(user, clientId);
-    }
+    const authorizedIds = resolveAuthorizedClientIds(user, clientId);
+    const effectiveClientId =
+      authorizedIds !== null && authorizedIds.length === 1 ? authorizedIds[0] : clientId !== 'all' ? clientId : undefined;
 
     const attendanceRepo = new AttendanceRepository();
-    const batches = await attendanceRepo.getImportBatches({ clientId: clientId !== 'all' ? clientId : undefined });
+    const allBatches = await attendanceRepo.getImportBatches({ clientId: effectiveClientId });
+    const batches =
+      authorizedIds !== null
+        ? allBatches.filter((b) => authorizedIds.includes(b.client_id))
+        : allBatches;
     return NextResponse.json({ ok: true, batches });
   } catch (err) {
     return handleApiError(err);
@@ -41,10 +46,21 @@ export async function POST(request: NextRequest) {
       rows,
       commit = true,
       overwriteExisting = false,
+      allowInactive = false,
     } = body;
 
-    if (clientId && clientId !== 'all') {
-      requireClientAccess(user, clientId);
+    const authorizedIds = resolveAuthorizedClientIds(user, clientId);
+    const scopedClientId =
+      authorizedIds !== null && authorizedIds.length === 1
+        ? authorizedIds[0]
+        : clientId && clientId !== 'all'
+        ? clientId
+        : undefined;
+    if (authorizedIds !== null && !scopedClientId) {
+      return NextResponse.json(
+        { ok: false, error: 'A specific authorized clientId is required for attendance import' },
+        { status: 400 }
+      );
     }
 
     if (!Array.isArray(rows) || rows.length === 0) {
@@ -54,36 +70,16 @@ export async function POST(request: NextRequest) {
     const empRepo = new EmployeeRepository();
     const attendanceRepo = new AttendanceRepository();
 
-    // Fetch existing employees (filtered by clientId if specific, otherwise all for multi-company)
-    const { employees: allEmployees } = await empRepo.list({
-      clientId: clientId && clientId !== 'all' ? clientId : undefined,
-      limit: 5000,
-    });
+    // Ultra-slim employee lookup for matching only (no 5,000-row cap, no JOIN, no PII)
+    const allEmployees = await empRepo.listForAttendanceMatching(scopedClientId);
 
-    const normalizeCode = (c: string) => c.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-    const empByCode = new Map<string, any>();
-    for (const emp of allEmployees) {
-      const code = (emp.employee_code || '').trim().toUpperCase();
-      if (code) {
-        empByCode.set(code, emp);
-        empByCode.set(normalizeCode(code), emp);
-      }
-      if (emp.id) {
-        empByCode.set(emp.id.trim().toUpperCase(), emp);
-        empByCode.set(normalizeCode(emp.id), emp);
-      }
-      if (emp.old_code) {
-        empByCode.set(emp.old_code.trim().toUpperCase(), emp);
-        empByCode.set(normalizeCode(emp.old_code), emp);
-      }
-    }
+    const employeeMatcher = createAttendanceEmployeeMatcher(allEmployees, scopedClientId);
 
-    // Set of existing DB records for client & period
-    const existingRecs = await attendanceRepo.getDailyRecords({
-      clientId: clientId && clientId !== 'all' ? clientId : undefined,
+    // Slim covering-index query for existing DB keys (avoids multi-MB full row join)
+    const existingDbKeys = await attendanceRepo.getExistingDateKeys({
+      clientId: scopedClientId,
       month: period || undefined,
     });
-    const existingDbKeys = new Set(existingRecs.map((r) => `${r.employee_id}_${r.date}`));
 
     const validRecords: any[] = [];
     const errorDetails: Array<{
@@ -113,22 +109,19 @@ export async function POST(request: NextRequest) {
 
       const rowErrors: string[] = [];
 
-      // 1. Employee existence
+      // 1. Employee existence (ERP Employee ID -> Old Employee Code within selected client)
+      const matchResult = employeeMatcher.match(empCode);
+      const matchedEmp = matchResult.status === 'matched' ? matchResult.employee : undefined;
       if (!empCode) {
         rowErrors.push('Employee ID is missing');
-      }
-      const matchedEmp = empCode ? (empByCode.get(empCode) || empByCode.get(normalizeCode(empCode))) : undefined;
-      if (empCode && !matchedEmp) {
-        rowErrors.push(`Employee ID '${empCode}' not found in Employee Master`);
+      } else if (matchResult.status !== 'matched') {
+        rowErrors.push(matchResult.error);
       } else if (matchedEmp) {
         matchedEmployeeIds.add(matchedEmp.id);
-        // Status check
-        if (['resigned', 'relieved', 'inactive', 'archived'].includes(matchedEmp.status)) {
+        // Historical attendance should not be blocked by current active/inactive status unless explicitly disallowed
+        const canOverrideInactive = allowInactive !== false;
+        if (['resigned', 'relieved', 'inactive', 'archived'].includes(matchedEmp.status) && !canOverrideInactive) {
           rowErrors.push(`Employee ${empCode} is marked as '${matchedEmp.status}'`);
-        }
-        // Company isolation check (if specific clientId selected)
-        if (clientId && clientId !== 'all' && matchedEmp.current_client_id !== clientId) {
-          rowErrors.push(`Employee ${empCode} belongs to client '${matchedEmp.current_client_id}', not '${clientId}'`);
         }
       }
 
@@ -145,7 +138,8 @@ export async function POST(request: NextRequest) {
       }
 
       // 4. Duplicate in file check
-      const fileKey = `${empCode}_${date}`;
+      const dupEmpKey = matchedEmp ? matchedEmp.id : empCode;
+      const fileKey = `${dupEmpKey}_${date}`;
       if (seenInFile.has(fileKey)) {
         duplicateCount++;
         rowErrors.push(`Duplicate entry in file for Employee ${empCode} on date ${date}`);
@@ -179,15 +173,13 @@ export async function POST(request: NextRequest) {
           standardDailyHours: 8.0,
         });
 
-        // Determine status if not provided or UNMARKED
+        // Determine status if not provided or UNMARKED (never silently convert unknown/unmarked to Absent)
         let finalStatus = status;
         if (!finalStatus || finalStatus === 'UNMARKED') {
           if (hoursCalc.netWorkingHours >= 4.0) {
             finalStatus = 'P';
           } else if (hoursCalc.netWorkingHours > 0) {
             finalStatus = 'HD';
-          } else if (!inTime && !outTime) {
-            finalStatus = 'A';
           } else {
             finalStatus = 'UNMARKED';
           }
@@ -195,8 +187,8 @@ export async function POST(request: NextRequest) {
 
         const rowOt = row.otHours !== undefined ? Number(row.otHours) : undefined;
         const rowAppOt = row.approvedOtHours !== undefined ? Number(row.approvedOtHours) : undefined;
-        const otHours = (rowOt !== undefined && !isNaN(rowOt) && rowOt > 0) ? rowOt : hoursCalc.otHours;
-        const approvedOtHours = (rowAppOt !== undefined && !isNaN(rowAppOt) && rowAppOt > 0)
+        const otHours = (rowOt !== undefined && !isNaN(rowOt) && rowOt >= 0) ? rowOt : hoursCalc.otHours;
+        const approvedOtHours = (rowAppOt !== undefined && !isNaN(rowAppOt) && rowAppOt >= 0)
           ? rowAppOt
           : otHours;
         const regularHours = hoursCalc.regularHours > 0 ? hoursCalc.regularHours : (finalStatus === 'P' ? 8.0 : finalStatus === 'HD' ? 4.0 : 0);

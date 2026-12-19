@@ -67,7 +67,15 @@ async function migrate() {
 
     const start = Date.now();
     for (const stmt of statements) {
-      await client.execute(stmt);
+      try {
+        await client.execute(stmt);
+      } catch (err) {
+        const msg = String(err?.message || '') + ' ' + String(err?.cause?.message || '');
+        if (msg.toLowerCase().includes('duplicate column name')) {
+          continue;
+        }
+        throw err;
+      }
     }
     const duration = Date.now() - start;
 

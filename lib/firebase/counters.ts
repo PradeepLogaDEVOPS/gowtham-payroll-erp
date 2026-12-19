@@ -1,1 +1,1 @@
-export { getNextEmployeeCode } from '@/lib/supabase/counters';
+export { getNextEmployeeCode } from '@/lib/local/counters';

@@ -31,9 +31,9 @@ export const SalaryDashboardKPIs = React.memo(function SalaryDashboardKPIs({
       value: kpis.totalActiveEmployees,
       isCurrency: false,
       icon: Users,
-      color: 'text-blue-600 dark:text-blue-400',
-      bgColor: 'bg-blue-50 dark:bg-blue-950/40 border-blue-200 dark:border-blue-900',
-      description: 'Total eligible active workforce',
+      iconColor: '#14263F',
+      iconBg: 'rgba(20,38,63,0.07)',
+      description: 'Total eligible active employees',
     },
     {
       id: 'with_structure',
@@ -41,8 +41,8 @@ export const SalaryDashboardKPIs = React.memo(function SalaryDashboardKPIs({
       value: kpis.employeesWithStructure,
       isCurrency: false,
       icon: CheckCircle2,
-      color: 'text-emerald-600 dark:text-emerald-400',
-      bgColor: 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900',
+      iconColor: '#059669',
+      iconBg: 'rgba(5,150,105,0.08)',
       description: 'Active salary structures assigned',
     },
     {
@@ -51,8 +51,8 @@ export const SalaryDashboardKPIs = React.memo(function SalaryDashboardKPIs({
       value: kpis.employeesWithoutStructure,
       isCurrency: false,
       icon: AlertCircle,
-      color: 'text-amber-600 dark:text-amber-400',
-      bgColor: 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-900',
+      iconColor: '#D97706',
+      iconBg: 'rgba(217,119,6,0.08)',
       description: 'Requires salary structure setup',
     },
     {
@@ -61,8 +61,8 @@ export const SalaryDashboardKPIs = React.memo(function SalaryDashboardKPIs({
       value: kpis.pendingApprovals,
       isCurrency: false,
       icon: Clock,
-      color: 'text-purple-600 dark:text-purple-400',
-      bgColor: 'bg-purple-50 dark:bg-purple-950/40 border-purple-200 dark:border-purple-900',
+      iconColor: '#7C3AED',
+      iconBg: 'rgba(124,58,237,0.08)',
       description: 'Awaiting Admin / HR approval',
     },
     {
@@ -71,8 +71,8 @@ export const SalaryDashboardKPIs = React.memo(function SalaryDashboardKPIs({
       value: kpis.recentlyUpdated,
       isCurrency: false,
       icon: RefreshCw,
-      color: 'text-cyan-600 dark:text-cyan-400',
-      bgColor: 'bg-cyan-50 dark:bg-cyan-950/40 border-cyan-200 dark:border-cyan-900',
+      iconColor: '#0284C7',
+      iconBg: 'rgba(2,132,199,0.08)',
       description: 'Updated in last 30 days',
     },
     {
@@ -81,8 +81,8 @@ export const SalaryDashboardKPIs = React.memo(function SalaryDashboardKPIs({
       value: kpis.totalMonthlyGross,
       isCurrency: true,
       icon: IndianRupee,
-      color: 'text-indigo-600 dark:text-indigo-400',
-      bgColor: 'bg-indigo-50 dark:bg-indigo-950/40 border-indigo-200 dark:border-indigo-900',
+      iconColor: '#14263F',
+      iconBg: 'rgba(197,164,109,0.15)',
       description: 'Total active monthly gross payroll',
     },
   ];
@@ -94,32 +94,31 @@ export const SalaryDashboardKPIs = React.memo(function SalaryDashboardKPIs({
         const isSelected = activeFilter === card.id;
 
         return (
-          <Card
+          <div
             key={card.id}
-            className={`border transition-all duration-150 cursor-pointer hover:shadow-md ${
-              isSelected ? 'ring-2 ring-primary border-primary shadow-sm' : card.bgColor
+            className={`bg-white rounded-xl border p-4 flex flex-col justify-between transition-all duration-150 cursor-pointer hover:shadow-md ${
+              isSelected ? 'ring-2 ring-[#14263F] border-[#14263F]' : ''
             }`}
+            style={{ borderColor: isSelected ? '#14263F' : '#E4E7EC', boxShadow: '0 1px 3px rgba(20,38,63,0.08)' }}
             onClick={() => onFilterClick && onFilterClick(card.id)}
           >
-            <CardContent className="p-3.5 flex flex-col justify-between h-full">
-              <div className="flex items-center justify-between mb-1.5">
-                <span className="text-xs font-semibold text-muted-foreground line-clamp-1">
-                  {card.label}
-                </span>
-                <div className={`p-1.5 rounded-md bg-background/80 shadow-xs ${card.color}`}>
-                  <Icon className="h-4 w-4" />
-                </div>
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-xs font-semibold uppercase tracking-wide truncate" style={{ color: '#758196' }}>
+                {card.label}
+              </span>
+              <div className="p-1.5 rounded-lg shrink-0" style={{ background: card.iconBg }}>
+                <Icon className="h-4 w-4" style={{ color: card.iconColor }} />
               </div>
-              <div>
-                <div className={`text-xl font-bold tracking-tight ${card.color}`}>
-                  {card.isCurrency ? formatINR(card.value) : card.value}
-                </div>
-                <p className="text-[11px] text-muted-foreground mt-0.5 line-clamp-1">
-                  {card.description}
-                </p>
+            </div>
+            <div>
+              <div className="text-xl font-bold tracking-tight" style={{ color: '#14263F' }}>
+                {card.isCurrency ? formatINR(card.value) : card.value}
               </div>
-            </CardContent>
-          </Card>
+              <p className="text-[11px] mt-0.5 truncate" style={{ color: '#758196' }}>
+                {card.description}
+              </p>
+            </div>
+          </div>
         );
       })}
     </div>

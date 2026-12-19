@@ -5,7 +5,6 @@ const nextConfig: NextConfig = {
   allowedDevOrigins: ['192.168.1.6', 'localhost', '127.0.0.1'],
   devIndicators: false,
   experimental: {
-    cpus: 1,
     staleTimes: {
       dynamic: 60,
       static: 300,

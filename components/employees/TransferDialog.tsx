@@ -34,6 +34,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { toast } from '@/components/ui/use-toast';
+import { showEmployeeSuccessToast } from '@/components/employees/employeeToast';
 
 interface TransferDialogProps {
   open: boolean;
@@ -95,7 +96,7 @@ export function TransferDialog({
         updatedBy: user.uid,
       });
 
-      toast({
+      showEmployeeSuccessToast({
         title: 'Employee transferred',
         description: `${employee.name} has been transferred to ${newClient?.name}.`,
       });

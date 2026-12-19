@@ -7,10 +7,17 @@ export interface UserRow {
   email: string;
   password_hash: string;
   display_name: string;
-  role: 'superAdmin' | 'hrAdmin' | 'operations' | 'payrollFinance';
+  role: 'superAdmin' | 'admin' | 'hrAdmin' | 'operations' | 'payrollFinance';
   is_active: number;
   created_at: string;
   updated_at: string;
+}
+
+export type SafeUserRow = Omit<UserRow, 'password_hash'>;
+
+export function toSafeUser(row: UserRow): SafeUserRow {
+  const { password_hash: _omitted, ...safe } = row;
+  return safe;
 }
 
 export class UserRepository {
@@ -23,6 +30,16 @@ export class UserRepository {
   async findById(id: string): Promise<UserRow | null> {
     return queryOne<UserRow>(
       { sql: 'SELECT * FROM users WHERE id = ?', args: [id] },
+      this.c
+    );
+  }
+
+  async findSafeById(id: string): Promise<SafeUserRow | null> {
+    return queryOne<SafeUserRow>(
+      {
+        sql: 'SELECT id, email, display_name, role, is_active, created_at, updated_at FROM users WHERE id = ?',
+        args: [id],
+      },
       this.c
     );
   }
@@ -49,7 +66,7 @@ export class UserRepository {
     email: string;
     password: string;
     displayName: string;
-    role: 'superAdmin' | 'hrAdmin' | 'operations' | 'payrollFinance';
+    role: 'superAdmin' | 'admin' | 'hrAdmin' | 'operations' | 'payrollFinance';
   }): Promise<UserRow> {
     const id = user.id || `usr_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
     const salt = await bcrypt.genSalt(10);
@@ -70,14 +87,84 @@ export class UserRepository {
     return created;
   }
 
-  async listAll(): Promise<Omit<UserRow, 'password_hash'>[]> {
-    return queryAll<Omit<UserRow, 'password_hash'>>(
+  async listAll(): Promise<SafeUserRow[]> {
+    return queryAll<SafeUserRow>(
       {
         sql: 'SELECT id, email, display_name, role, is_active, created_at, updated_at FROM users ORDER BY created_at ASC',
         args: [],
       },
       this.c
     );
+  }
+
+  async countActiveSuperAdmins(): Promise<number> {
+    const row = await queryOne<{ cnt: number }>(
+      {
+        sql: "SELECT COUNT(*) as cnt FROM users WHERE role = 'superAdmin' AND is_active = 1",
+        args: [],
+      },
+      this.c
+    );
+    return Number(row?.cnt ?? 0);
+  }
+
+  async updateUser(
+    id: string,
+    updates: {
+      displayName?: string;
+      email?: string;
+      role?: UserRow['role'];
+      isActive?: boolean;
+      password?: string;
+    }
+  ): Promise<SafeUserRow> {
+    const setClauses: string[] = [];
+    const args: any[] = [];
+
+    if (updates.displayName !== undefined) {
+      setClauses.push('display_name = ?');
+      args.push(updates.displayName.trim());
+    }
+    if (updates.email !== undefined) {
+      setClauses.push('email = ?');
+      args.push(updates.email.toLowerCase().trim());
+    }
+    if (updates.role !== undefined) {
+      setClauses.push('role = ?');
+      args.push(updates.role);
+    }
+    if (updates.isActive !== undefined) {
+      setClauses.push('is_active = ?');
+      args.push(updates.isActive ? 1 : 0);
+    }
+    if (updates.password !== undefined) {
+      const salt = await bcrypt.genSalt(10);
+      const passwordHash = await bcrypt.hash(updates.password, salt);
+      setClauses.push('password_hash = ?');
+      args.push(passwordHash);
+    }
+
+    const now = new Date().toISOString();
+    setClauses.push('updated_at = ?');
+    args.push(now);
+    args.push(id);
+
+    await execute(
+      {
+        sql: `UPDATE users SET ${setClauses.join(', ')} WHERE id = ?`,
+        args,
+      },
+      this.c
+    );
+
+    const updated = await this.findSafeById(id);
+    if (!updated) throw new Error('User not found after update');
+    return updated;
+  }
+
+  async deleteUser(id: string): Promise<boolean> {
+    const res = await execute({ sql: 'DELETE FROM users WHERE id = ?', args: [id] }, this.c);
+    return res.rowsAffected > 0;
   }
 
   async setAssignedClients(userId: string, clientIds: string[]): Promise<void> {

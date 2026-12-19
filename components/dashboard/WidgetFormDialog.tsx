@@ -67,7 +67,7 @@ export function WidgetFormDialog({
         <DialogHeader>
           <DialogTitle>{initial ? 'Edit widget' : 'Add widget'}</DialogTitle>
           <DialogDescription>
-            Widgets show live Firestore totals. Empty collections display zero, not sample figures.
+            Widgets display live ERP payroll, attendance, and employee figures. Empty periods display zero.
           </DialogDescription>
         </DialogHeader>
         <form

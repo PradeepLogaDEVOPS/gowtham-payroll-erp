@@ -56,6 +56,7 @@ export function ClientFormDialog({
     defaultValues: {
       name: '',
       code: '',
+      employeeIdPrefix: '',
       contactPerson: '',
       phone: '',
       email: '',
@@ -72,6 +73,7 @@ export function ClientFormDialog({
       form.reset({
         name: client.name ?? '',
         code: client.code ?? '',
+        employeeIdPrefix: (client as any).employeeIdPrefix ?? '',
         contactPerson: client.contactPerson ?? '',
         phone: client.phone ?? '',
         email: client.email ?? '',
@@ -105,6 +107,7 @@ export function ClientFormDialog({
       const payload = {
         code: upperCode,
         name: values.name.trim(),
+        employeeIdPrefix: values.employeeIdPrefix?.trim().toUpperCase() || '',
         contactPerson: values.contactPerson.trim(),
         phone: values.phone.trim(),
         email: values.email?.trim() || '',
@@ -239,6 +242,27 @@ export function ClientFormDialog({
                         <SelectItem value="inactive">Inactive</SelectItem>
                       </SelectContent>
                     </Select>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+
+              <FormField
+                control={form.control}
+                name="employeeIdPrefix"
+                render={({ field }) => (
+                  <FormItem className="sm:col-span-2">
+                    <FormLabel>ERP Employee ID Prefix (Optional)</FormLabel>
+                    <FormControl>
+                      <Input
+                        placeholder="Auto-derived if blank (e.g. PAH, ASH, GOW → GOW-EMP0001)"
+                        {...field}
+                        onChange={(e) => field.onChange(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
+                      />
+                    </FormControl>
+                    <p className="text-xs text-slate-400">
+                      Used for automatic sequential employee IDs (e.g. {(field.value || form.watch('name')?.replace(/[^A-Za-z]/g, '').slice(0, 3).toUpperCase() || 'EMP')}-EMP0001).
+                    </p>
                     <FormMessage />
                   </FormItem>
                 )}

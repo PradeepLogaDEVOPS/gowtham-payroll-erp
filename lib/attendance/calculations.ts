@@ -13,6 +13,7 @@ export interface StatusMeta {
   label: string;
   shortLabel: string;
   payableMultiplier: number;
+  workingDayMultiplier: number;
   isLeave: boolean;
   colorClass: string;
   bgClass: string;
@@ -25,6 +26,7 @@ export const ATTENDANCE_STATUSES: Record<AttendanceCode, StatusMeta> = {
     label: 'Unmarked',
     shortLabel: 'Unmarked',
     payableMultiplier: 0.0,
+    workingDayMultiplier: 0.0,
     isLeave: false,
     colorClass: 'text-slate-600 dark:text-slate-400',
     bgClass: 'bg-slate-100 dark:bg-slate-800',
@@ -35,6 +37,7 @@ export const ATTENDANCE_STATUSES: Record<AttendanceCode, StatusMeta> = {
     label: 'Present',
     shortLabel: 'P',
     payableMultiplier: 1.0,
+    workingDayMultiplier: 1.0,
     isLeave: false,
     colorClass: 'text-emerald-700 dark:text-emerald-400',
     bgClass: 'bg-emerald-50 dark:bg-emerald-950/40',
@@ -45,6 +48,7 @@ export const ATTENDANCE_STATUSES: Record<AttendanceCode, StatusMeta> = {
     label: 'Absent',
     shortLabel: 'A',
     payableMultiplier: 0.0,
+    workingDayMultiplier: 0.0,
     isLeave: false,
     colorClass: 'text-rose-700 dark:text-rose-400',
     bgClass: 'bg-rose-50 dark:bg-rose-950/40',
@@ -55,6 +59,7 @@ export const ATTENDANCE_STATUSES: Record<AttendanceCode, StatusMeta> = {
     label: 'Half Day',
     shortLabel: 'HD',
     payableMultiplier: 0.5,
+    workingDayMultiplier: 0.5,
     isLeave: false,
     colorClass: 'text-amber-700 dark:text-amber-400',
     bgClass: 'bg-amber-50 dark:bg-amber-950/40',
@@ -64,7 +69,8 @@ export const ATTENDANCE_STATUSES: Record<AttendanceCode, StatusMeta> = {
     code: 'WO',
     label: 'Weekly Off',
     shortLabel: 'WO',
-    payableMultiplier: 1.0,
+    payableMultiplier: 0.0, // Excluded from Payable Days per Paharpur policy
+    workingDayMultiplier: 0.0,
     isLeave: false,
     colorClass: 'text-blue-700 dark:text-blue-400',
     bgClass: 'bg-blue-50 dark:bg-blue-950/40',
@@ -75,6 +81,7 @@ export const ATTENDANCE_STATUSES: Record<AttendanceCode, StatusMeta> = {
     label: 'Paid Leave',
     shortLabel: 'PL',
     payableMultiplier: 1.0,
+    workingDayMultiplier: 0.0,
     isLeave: true,
     colorClass: 'text-indigo-700 dark:text-indigo-400',
     bgClass: 'bg-indigo-50 dark:bg-indigo-950/40',
@@ -85,6 +92,7 @@ export const ATTENDANCE_STATUSES: Record<AttendanceCode, StatusMeta> = {
     label: 'Sick Leave',
     shortLabel: 'SL',
     payableMultiplier: 1.0,
+    workingDayMultiplier: 0.0,
     isLeave: true,
     colorClass: 'text-purple-700 dark:text-purple-400',
     bgClass: 'bg-purple-50 dark:bg-purple-950/40',
@@ -95,16 +103,29 @@ export const ATTENDANCE_STATUSES: Record<AttendanceCode, StatusMeta> = {
     label: 'Casual Leave',
     shortLabel: 'CL',
     payableMultiplier: 1.0,
+    workingDayMultiplier: 0.0, // Separate leave treatment (not automatically in Present Days)
     isLeave: true,
     colorClass: 'text-teal-700 dark:text-teal-400',
     bgClass: 'bg-teal-50 dark:bg-teal-950/40',
     borderClass: 'border-teal-200 dark:border-teal-800',
+  },
+  L: {
+    code: 'L',
+    label: 'General Leave',
+    shortLabel: 'L',
+    payableMultiplier: 0.0, // Payroll treatment kept separate until explicitly configured by policy
+    workingDayMultiplier: 0.0,
+    isLeave: true,
+    colorClass: 'text-fuchsia-700 dark:text-fuchsia-400',
+    bgClass: 'bg-fuchsia-50 dark:bg-fuchsia-950/40',
+    borderClass: 'border-fuchsia-200 dark:border-fuchsia-800',
   },
   H: {
     code: 'H',
     label: 'Holiday',
     shortLabel: 'H',
     payableMultiplier: 1.0,
+    workingDayMultiplier: 1.0,
     isLeave: false,
     colorClass: 'text-cyan-700 dark:text-cyan-400',
     bgClass: 'bg-cyan-50 dark:bg-cyan-950/40',
@@ -115,6 +136,7 @@ export const ATTENDANCE_STATUSES: Record<AttendanceCode, StatusMeta> = {
     label: 'Leave Without Pay',
     shortLabel: 'LWP',
     payableMultiplier: 0.0,
+    workingDayMultiplier: 0.0,
     isLeave: true,
     colorClass: 'text-orange-700 dark:text-orange-400',
     bgClass: 'bg-orange-50 dark:bg-orange-950/40',
@@ -125,6 +147,7 @@ export const ATTENDANCE_STATUSES: Record<AttendanceCode, StatusMeta> = {
     label: 'Public Holiday',
     shortLabel: 'PH',
     payableMultiplier: 1.0,
+    workingDayMultiplier: 1.0, // PH = 1 Working Day
     isLeave: false,
     colorClass: 'text-cyan-700 dark:text-cyan-400',
     bgClass: 'bg-cyan-50 dark:bg-cyan-950/40',
@@ -135,22 +158,118 @@ export const ATTENDANCE_STATUSES: Record<AttendanceCode, StatusMeta> = {
     label: 'National Holiday',
     shortLabel: 'NH',
     payableMultiplier: 1.0,
+    workingDayMultiplier: 1.0, // NH = 1 Present Day
     isLeave: false,
     colorClass: 'text-cyan-700 dark:text-cyan-400',
     bgClass: 'bg-cyan-50 dark:bg-cyan-950/40',
     borderClass: 'border-cyan-200 dark:border-cyan-800',
+  },
+  FH: {
+    code: 'FH',
+    label: 'Festival Holiday',
+    shortLabel: 'FH',
+    payableMultiplier: 1.0,
+    workingDayMultiplier: 1.0, // FH = 1 Present Day
+    isLeave: false,
+    colorClass: 'text-violet-700 dark:text-violet-400',
+    bgClass: 'bg-violet-50 dark:bg-violet-950/40',
+    borderClass: 'border-violet-200 dark:border-violet-800',
+  },
+  CHD: {
+    code: 'CHD',
+    label: 'Compensatory Holiday',
+    shortLabel: 'CHD',
+    payableMultiplier: 0.5,
+    workingDayMultiplier: 0.5, // CHD = 0.5 Present Day
+    isLeave: false,
+    colorClass: 'text-sky-700 dark:text-sky-400',
+    bgClass: 'bg-sky-50 dark:bg-sky-950/40',
+    borderClass: 'border-sky-200 dark:border-sky-800',
   },
   CO: {
     code: 'CO',
     label: 'Compensatory Off',
     shortLabel: 'CO',
     payableMultiplier: 1.0,
+    workingDayMultiplier: 1.0, // CO = 1 Working Day
     isLeave: false,
     colorClass: 'text-blue-700 dark:text-blue-400',
     bgClass: 'bg-blue-50 dark:bg-blue-950/40',
     borderClass: 'border-blue-200 dark:border-blue-800',
   },
 };
+
+export interface AttendanceDaysCalculationInput {
+  presentDays?: number;
+  publicHolidays?: number;
+  halfDays?: number;
+  holidays?: number; // fallback if marked as H
+  nationalHolidays?: number;
+  festivalHolidays?: number;
+  compensatoryHolidays?: number;
+  compensatoryOffs?: number;
+  casualLeaves?: number;
+  weeklyOff?: number; // explicitly ignored
+  absentDays?: number; // explicitly ignored
+  leaveWithoutPay?: number; // explicitly ignored
+}
+
+/**
+ * PRESENT DAYS BUSINESS RULE:
+ * Present Days = (P × 1) + (CO × 1) + (HD × 0.5) + (CHD × 0.5) + (NH × 1) + (FH × 1)
+ * Leave codes (CL, PL, SL, LWP, L), WO, A, and PH are not automatically included in Present Days.
+ */
+export function calculatePresentDays(input: AttendanceDaysCalculationInput): number {
+  const p = Number(input.presentDays) || 0;
+  const co = Number(input.compensatoryOffs) || 0;
+  const hd = Number(input.halfDays) || 0;
+  const chd = Number(input.compensatoryHolidays) || 0;
+  const nh = Number(input.nationalHolidays) || 0;
+  const fh = Number(input.festivalHolidays) || 0;
+
+  const present = p + co + (hd * 0.5) + (chd * 0.5) + nh + fh;
+  return Math.round(present * 10) / 10;
+}
+
+/**
+ * FINAL PAYABLE DAYS BUSINESS RULE:
+ * Payable Days = Present Days + CL + PH (subject to company policy)
+ * Equivalent formula: Payable Days = P + CO + CL + (HD × 0.5) + (CHD × 0.5) + NH + FH + PH
+ *
+ * ATTENDANCE TREATMENT:
+ *   P = 1
+ *   CO = 1
+ *   CL = 1 (leave treatment)
+ *   PH = 1 (separate holiday treatment)
+ *   NH = 1
+ *   FH = 1
+ *   HD = 0.5
+ *   CHD = 0.5
+ *   WO = 0 (STRICTLY EXCLUDED)
+ *   A = 0 (STRICTLY EXCLUDED)
+ *   LWP = 0 (STRICTLY EXCLUDED)
+ */
+export function calculatePayableDays(input: AttendanceDaysCalculationInput): number {
+  const ph = Number(input.publicHolidays) || Number(input.holidays) || 0;
+  const cl = Number(input.casualLeaves) || 0;
+
+  // STRICTLY EXCLUDES: Weekly Off (WO = 0), Absent (A = 0), LWP (0)
+  const payable = calculatePresentDays(input) + cl + ph;
+  return Math.round(payable * 10) / 10;
+}
+
+/**
+ * TOTAL WORKING DAYS:
+ * Total W/D = P + CO + CL + (HD × 0.5) + (CHD × 0.5) + NH + FH + PH
+ * Kept strictly separate from Payable Days.
+ */
+export function calculateTotalWorkingDays(input: AttendanceDaysCalculationInput): number {
+  const ph = Number(input.publicHolidays) || Number(input.holidays) || 0;
+  const cl = Number(input.casualLeaves) || 0;
+
+  const wd = calculatePresentDays(input) + cl + ph;
+  return Math.round(wd * 10) / 10;
+}
 
 /**
  * Validates whether In Time and Out Time form a valid range.
@@ -466,51 +585,134 @@ export interface EmployeeEligibilityResult {
  * - Resigned: cannot record after resignation date
  * - Relieved: cannot record after relieving date
  */
+export interface MonthEligibilityResult {
+  isEligible: boolean;
+  joinedInMonth: boolean;
+  exitedInMonth: boolean;
+  effectiveStartDate: string;
+  effectiveEndDate: string;
+  eligibleCalendarDays: number;
+  reason?: string;
+}
+
+/**
+ * Single Source of Truth for month-wise employee eligibility across
+ * Attendance, Monthly Earnings, and Payroll Engine.
+ *
+ * Uses employment lifecycle dates (Date of Joining & Last Working Date / Relieving Date)
+ * rather than current status alone, preserving historical months accurately.
+ */
+export function getEmployeeMonthEligibility(
+  emp: {
+    status?: string;
+    dateOfJoining?: string | null;
+    date_of_joining?: string | null;
+    relievingDate?: string | null;
+    relieving_date?: string | null;
+    spotResignationDate?: string | null;
+    spot_resignation_date?: string | null;
+  },
+  year: number,
+  month: number
+): MonthEligibilityResult {
+  const daysInMonth = getDaysInMonth(year, month);
+  const mm = String(month).padStart(2, '0');
+  const monthStart = `${year}-${mm}-01`;
+  const monthEnd = `${year}-${mm}-${String(daysInMonth).padStart(2, '0')}`;
+
+  const rawDoj = String(emp.dateOfJoining ?? emp.date_of_joining ?? '').trim().slice(0, 10);
+  const doj = /^\d{4}-\d{2}-\d{2}$/.test(rawDoj) ? rawDoj : '';
+
+  const rawEnd = String(
+    emp.relievingDate ??
+      emp.relieving_date ??
+      emp.spotResignationDate ??
+      emp.spot_resignation_date ??
+      ''
+  )
+    .trim()
+    .slice(0, 10);
+  const lastWorkingDate = /^\d{4}-\d{2}-\d{2}$/.test(rawEnd) ? rawEnd : '';
+
+  if (emp.status === 'archived') {
+    return {
+      isEligible: false,
+      joinedInMonth: false,
+      exitedInMonth: false,
+      effectiveStartDate: monthStart,
+      effectiveEndDate: monthEnd,
+      eligibleCalendarDays: 0,
+      reason: 'Employee record is archived.',
+    };
+  }
+
+  if (doj && doj > monthEnd) {
+    return {
+      isEligible: false,
+      joinedInMonth: false,
+      exitedInMonth: false,
+      effectiveStartDate: doj,
+      effectiveEndDate: monthEnd,
+      eligibleCalendarDays: 0,
+      reason: `Joined on ${doj} (after ${year}-${mm}).`,
+    };
+  }
+
+  if (lastWorkingDate && lastWorkingDate < monthStart) {
+    return {
+      isEligible: false,
+      joinedInMonth: false,
+      exitedInMonth: false,
+      effectiveStartDate: monthStart,
+      effectiveEndDate: lastWorkingDate,
+      eligibleCalendarDays: 0,
+      reason: `Last working date ${lastWorkingDate} was before ${year}-${mm}.`,
+    };
+  }
+
+  // If marked inactive/resigned/relieved without any recorded last working date, exclude from default eligibility
+  if (['inactive', 'resigned', 'relieved'].includes(emp.status || '') && !lastWorkingDate) {
+    return {
+      isEligible: false,
+      joinedInMonth: false,
+      exitedInMonth: false,
+      effectiveStartDate: monthStart,
+      effectiveEndDate: monthEnd,
+      eligibleCalendarDays: 0,
+      reason: `Employee is ${emp.status} with no last working date.`,
+    };
+  }
+
+  const effectiveStartDate = doj && doj > monthStart ? doj : monthStart;
+  const effectiveEndDate = lastWorkingDate && lastWorkingDate < monthEnd ? lastWorkingDate : monthEnd;
+  const startMs = Date.parse(`${effectiveStartDate}T00:00:00Z`);
+  const endMs = Date.parse(`${effectiveEndDate}T00:00:00Z`);
+  const eligibleCalendarDays =
+    !isNaN(startMs) && !isNaN(endMs) && endMs >= startMs
+      ? Math.floor((endMs - startMs) / 86400000) + 1
+      : 0;
+
+  return {
+    isEligible: eligibleCalendarDays > 0,
+    joinedInMonth: Boolean(doj && doj >= monthStart && doj <= monthEnd),
+    exitedInMonth: Boolean(lastWorkingDate && lastWorkingDate >= monthStart && lastWorkingDate <= monthEnd),
+    effectiveStartDate,
+    effectiveEndDate,
+    eligibleCalendarDays,
+  };
+}
+
 export function checkEmployeeEligibility(
   emp: Employee,
   attendanceDate: string
 ): EmployeeEligibilityResult {
-  if (emp.status === 'inactive') {
+  const rawDoj = String(emp.dateOfJoining ?? (emp as any).date_of_joining ?? '').trim().slice(0, 10);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(rawDoj) && attendanceDate < rawDoj) {
     return {
       isEligible: false,
-      reason: 'Employee is inactive. Normal attendance is restricted.',
-      badgeText: 'Inactive',
+      reason: `Employee joined on ${rawDoj}. Attendance cannot be recorded before joining date.`,
+      badgeText: `Joined (${rawDoj})`,
     };
-  }
-
-  if (emp.status === 'relieved') {
-    if (emp.relievingDate && attendanceDate > emp.relievingDate) {
-      return {
-        isEligible: false,
-        reason: `Employee was relieved on ${emp.relievingDate}. Attendance cannot be recorded after relieving date.`,
-        badgeText: `Relieved (${emp.relievingDate})`,
-      };
-    }
-    if (!emp.relievingDate) {
-      return {
-        isEligible: false,
-        reason: 'Employee status is relieved. Normal attendance is restricted.',
-        badgeText: 'Relieved',
-      };
-    }
-  }
-
-  if (emp.status === 'resigned') {
-    const endDt = emp.spotResignationDate || emp.relievingDate || emp.noticeGivenDate;
-    if (endDt && attendanceDate > endDt) {
-      return {
-        isEligible: false,
-        reason: `Employee resigned effective ${endDt}. Attendance cannot be recorded after employment end date.`,
-        badgeText: `Resigned (${endDt})`,
-      };
-    }
-    if (!endDt) {
-      return {
-        isEligible: false,
-        reason: 'Employee status is resigned. Normal attendance is restricted.',
-        badgeText: 'Resigned',
-      };
-    }
   }
 
   if (emp.status === 'archived') {
@@ -518,6 +720,31 @@ export function checkEmployeeEligibility(
       isEligible: false,
       reason: 'Employee record is archived.',
       badgeText: 'Archived',
+    };
+  }
+
+  const endDt =
+    emp.relievingDate ||
+    (emp as any).relieving_date ||
+    emp.spotResignationDate ||
+    (emp as any).spot_resignation_date ||
+    emp.noticeGivenDate;
+
+  if (['inactive', 'relieved', 'resigned'].includes(emp.status)) {
+    if (endDt && attendanceDate <= endDt) {
+      return { isEligible: true };
+    }
+    if (endDt && attendanceDate > endDt) {
+      return {
+        isEligible: false,
+        reason: `Employee left effective ${endDt}. Attendance cannot be recorded after employment end date.`,
+        badgeText: `${emp.status} (${endDt})`,
+      };
+    }
+    return {
+      isEligible: false,
+      reason: `Employee status is ${emp.status}. Normal attendance is restricted.`,
+      badgeText: emp.status,
     };
   }
 
@@ -575,7 +802,21 @@ export function calculateMonthlyAttendance(
     }
   }
 
-  return employees.map((emp) => {
+  const eligibleList = employees.filter((emp) => {
+    const candidateKeys = [
+      emp.id,
+      emp.employeeCode,
+      emp.employeeId,
+      emp.oldCode,
+      (emp as any).employee_code,
+      (emp as any).employee_id,
+    ]
+      .filter(Boolean)
+      .map((k) => String(k).trim().toUpperCase());
+    return candidateKeys.some((k) => (recordsByEmp.get(k)?.length || 0) > 0);
+  });
+
+  return eligibleList.map((emp) => {
     const candidateKeys = [
       emp.id,
       emp.employeeCode,
@@ -601,12 +842,18 @@ export function calculateMonthlyAttendance(
     let presentDays = 0;
     let absentDays = 0;
     let halfDays = 0;
-    let paidLeave = 0;
-    let sickLeave = 0;
-    let casualLeave = 0;
-    let weeklyOff = 0;
-    let holidays = 0;
-    let leaveWithoutPay = 0;
+    let publicHolidays = 0; // PH (1.0 Working Day)
+    let nationalHolidays = 0; // NH (1.0 Present Day)
+    let festivalHolidays = 0; // FH (1.0 Present Day)
+    let compensatoryHolidays = 0; // CHD (0.5 Present Day)
+    let compensatoryOffs = 0; // CO (1.0 Working Day)
+    let weeklyOff = 0; // WO (0.0 Working Days)
+    let paidLeave = 0; // PL
+    let sickLeave = 0; // SL
+    let casualLeave = 0; // CL
+    let generalLeaves = 0; // L (General Leave)
+    let holidays = 0; // H
+    let leaveWithoutPay = 0; // LWP
     let otHours = 0;
     let totalWorkingHours = 0;
     let totalRegularHours = 0;
@@ -658,8 +905,22 @@ export function calculateMonthlyAttendance(
         case 'HD':
           halfDays += 1;
           break;
-        case 'WO':
+        case 'PH':
+          publicHolidays += 1;
+          break;
+        case 'NH':
+          nationalHolidays += 1;
+          break;
+        case 'FH':
+          festivalHolidays += 1;
+          break;
+        case 'CHD':
+          compensatoryHolidays += 1;
+          break;
         case 'CO':
+          compensatoryOffs += 1;
+          break;
+        case 'WO':
           weeklyOff += 1;
           break;
         case 'PL':
@@ -671,9 +932,10 @@ export function calculateMonthlyAttendance(
         case 'CL':
           casualLeave += 1;
           break;
+        case 'L':
+          generalLeaves += 1;
+          break;
         case 'H':
-        case 'PH':
-        case 'NH':
           holidays += 1;
           break;
         case 'LWP':
@@ -684,19 +946,45 @@ export function calculateMonthlyAttendance(
       }
     }
 
-    const totalWorkingDays = presentDays + halfDays * 0.5;
-    const leaveDays = paidLeave + sickLeave + casualLeave + leaveWithoutPay;
+    // Present Days = P + CO + CL + (HD × 0.5) + (CHD × 0.5) + NH + FH
+    const purePresentDays = presentDays;
+    const effectivePresentDays = calculatePresentDays({
+      presentDays: purePresentDays,
+      compensatoryOffs,
+      casualLeaves: casualLeave,
+      halfDays,
+      compensatoryHolidays,
+      nationalHolidays,
+      festivalHolidays,
+    });
 
-    // Standard formula:
-    // Payable Days = Present + Paid Leave + Sick Leave + Casual Leave + Weekly Off + Holidays + (Half Days * 0.5)
-    const totalPayableDays =
-      presentDays +
-      paidLeave +
-      sickLeave +
-      casualLeave +
-      weeklyOff +
-      holidays +
-      halfDays * 0.5;
+    const totalWorkingDays = calculateTotalWorkingDays({
+      presentDays: purePresentDays,
+      publicHolidays,
+      nationalHolidays,
+      festivalHolidays,
+      compensatoryHolidays,
+      compensatoryOffs,
+      casualLeaves: casualLeave,
+      halfDays,
+      holidays,
+    });
+    const leaveDays = paidLeave + sickLeave + casualLeave + leaveWithoutPay + generalLeaves;
+
+    // FINAL PAYABLE DAYS BUSINESS RULE:
+    // Payable Days = Present Days + PH (Weekly Off, Absent, and LWP strictly excluded)
+    const totalPayableDays = calculatePayableDays({
+      presentDays: purePresentDays,
+      publicHolidays,
+      nationalHolidays,
+      festivalHolidays,
+      compensatoryHolidays,
+      compensatoryOffs,
+      casualLeaves: casualLeave,
+      halfDays,
+      holidays,
+    });
+    presentDays = effectivePresentDays;
 
     const recordedDays = Object.keys(dailyStatuses).length;
     let unrecordedEligibleDays = 0;
@@ -725,21 +1013,28 @@ export function calculateMonthlyAttendance(
       year,
       period,
       totalWorkingDays: Math.round(totalWorkingDays * 10) / 10,
+      purePresentDays,
       presentDays,
+      publicHolidays,
+      nationalHolidays,
+      festivalHolidays,
+      compensatoryHolidays,
+      compensatoryOffs,
       absentDays,
       halfDays,
       paidLeave,
       sickLeave,
       casualLeave,
+      generalLeaves,
       leaveDays,
       weeklyOff,
       holidays,
       leaveWithoutPay,
-      totalWorkingHours: Math.round(totalWorkingHours * 10) / 10,
-      totalRegularHours: Math.round(totalRegularHours * 10) / 10,
-      otHours: Math.round(otHours * 10) / 10,
-      totalCalculatedOtHours: Math.round(totalCalculatedOtHours * 10) / 10,
-      totalApprovedOtHours: Math.round(totalApprovedOtHours * 10) / 10,
+      totalWorkingHours: Math.round(totalWorkingHours * 100) / 100,
+      totalRegularHours: Math.round(totalRegularHours * 100) / 100,
+      otHours: Math.round(otHours * 100) / 100,
+      totalCalculatedOtHours: Math.round(totalCalculatedOtHours * 100) / 100,
+      totalApprovedOtHours: Math.round(totalApprovedOtHours * 100) / 100,
       lateArrivals,
       earlyDepartures,
       totalCalendarDays,
@@ -756,6 +1051,7 @@ export interface DailyAttendanceSummaryCounts {
   attendanceDate: string;
   totalEligibleEmployees: number;
   present: number;
+  compensatoryOff: number;
   absent: number;
   halfDay: number;
   weeklyOff: number;
@@ -795,12 +1091,14 @@ export function calculateDailyAttendanceSummary(
   }
 
   let present = 0;
+  let compensatoryOff = 0;
   let absent = 0;
   let halfDay = 0;
   let weeklyOff = 0;
   let paidLeave = 0;
   let sickLeave = 0;
   let casualLeave = 0;
+  let generalLeave = 0;
   let holiday = 0;
   let leaveWithoutPay = 0;
   let unmarked = 0;
@@ -856,8 +1154,11 @@ export function calculateDailyAttendanceSummary(
         halfDay += 1;
         break;
       case 'WO':
-      case 'CO':
         weeklyOff += 1;
+        break;
+      case 'CO':
+        compensatoryOff += 1;
+        present += 1;
         break;
       case 'PL':
         paidLeave += 1;
@@ -870,11 +1171,22 @@ export function calculateDailyAttendanceSummary(
         break;
       case 'H':
       case 'PH':
-      case 'NH':
         holiday += 1;
+        break;
+      case 'NH':
+      case 'FH':
+        holiday += 1;
+        present += 1;
+        break;
+      case 'CHD':
+        holiday += 1;
+        present += 0.5;
         break;
       case 'LWP':
         leaveWithoutPay += 1;
+        break;
+      case 'L':
+        generalLeave += 1;
         break;
       case 'UNMARKED':
       default:
@@ -883,12 +1195,13 @@ export function calculateDailyAttendanceSummary(
     }
   }
 
-  const totalLeave = paidLeave + sickLeave + casualLeave + leaveWithoutPay;
+  const totalLeave = paidLeave + sickLeave + casualLeave + leaveWithoutPay + generalLeave;
 
   return {
     attendanceDate: selectedDate,
     totalEligibleEmployees: eligibleEmployees.length,
     present,
+    compensatoryOff,
     absent,
     halfDay,
     weeklyOff,
@@ -992,8 +1305,12 @@ export function calculateCompanySummaries(
       (m) => m.companyId === client.id || m.companyName === client.name
     );
 
-    const totalEmployees = companyRecords.length;
-    const activeEmployees = companyRecords.filter((r) => r.status === 'active').length;
+    const totalEmployees =
+      companyRecords.length > 0 ? companyRecords.length : (client.activeEmployeeCount ?? 0);
+    const activeEmployees =
+      companyRecords.length > 0
+        ? companyRecords.filter((r) => r.status === 'active').length
+        : (client.activeEmployeeCount ?? 0);
 
     let totalPresentDays = 0;
     let totalAbsentDays = 0;
@@ -1006,7 +1323,7 @@ export function calculateCompanySummaries(
       totalPresentDays += r.presentDays;
       totalAbsentDays += r.absentDays;
       totalHalfDays += r.halfDays;
-      totalLeaveDays += r.paidLeave + r.sickLeave + r.casualLeave + r.leaveWithoutPay;
+      totalLeaveDays += r.paidLeave + r.sickLeave + r.casualLeave + r.leaveWithoutPay + (r.generalLeaves || 0);
       totalWeeklyOffDays += r.weeklyOff;
       totalOTHours += r.otHours;
     }
@@ -1041,6 +1358,8 @@ export interface MonthlyAttendanceOverviewKPIs {
   period: string;
   totalActiveEmployees: number;
   totalEligibleEmployees: number;
+  employeesWithAttendance: number;
+  employeesWithZeroAttendance: number;
   totalCompanies: number;
   // Totals across employee-days in the month
   presentDays: number;
@@ -1054,6 +1373,7 @@ export interface MonthlyAttendanceOverviewKPIs {
   leaveWithoutPayDays: number;
   totalLeaveDays: number;
   unmarkedDays: number;
+  totalWorkingDays: number;
   totalPayableDays: number;
   totalOtHours: number;
   attendancePercentage: number;
@@ -1098,9 +1418,13 @@ export function calculateMonthlyAttendanceOverview(
   let casualLeaveDays = 0;
   let holidayDays = 0;
   let leaveWithoutPayDays = 0;
+  let generalLeaveDays = 0;
   let unmarkedDays = 0;
+  let totalWorkingDays = 0;
   let totalPayableDays = 0;
   let totalOtHours = 0;
+  let employeesWithAttendance = 0;
+  let employeesWithZeroAttendance = 0;
 
   let employeesWithPresent = 0;
   let employeesWithAbsent = 0;
@@ -1113,7 +1437,7 @@ export function calculateMonthlyAttendanceOverview(
   let employeesWithLwp = 0;
   let employeesWithUnmarked = 0;
 
-  for (const row of activeEmployees) {
+  for (const row of filtered) {
     presentDays += row.presentDays;
     absentDays += row.absentDays;
     halfDays += row.halfDays;
@@ -1123,9 +1447,31 @@ export function calculateMonthlyAttendanceOverview(
     casualLeaveDays += row.casualLeave;
     holidayDays += row.holidays;
     leaveWithoutPayDays += row.leaveWithoutPay;
+    generalLeaveDays += row.generalLeaves || 0;
     unmarkedDays += row.missingDays;
+    totalWorkingDays += row.totalWorkingDays || 0;
     totalPayableDays += row.totalPayableDays;
     totalOtHours += row.otHours;
+
+    const hasAtt =
+      row.presentDays +
+        row.absentDays +
+        row.halfDays +
+        row.weeklyOff +
+        row.paidLeave +
+        row.sickLeave +
+        row.casualLeave +
+        row.holidays +
+        (row.publicHolidays || 0) +
+        (row.nationalHolidays || 0) +
+        (row.festivalHolidays || 0) +
+        (row.compensatoryHolidays || 0) +
+        (row.compensatoryOffs || 0) +
+        (row.generalLeaves || 0) +
+        row.leaveWithoutPay >
+      0;
+    if (hasAtt) employeesWithAttendance += 1;
+    else employeesWithZeroAttendance += 1;
 
     if (row.presentDays > 0) employeesWithPresent += 1;
     if (row.absentDays > 0) employeesWithAbsent += 1;
@@ -1139,7 +1485,7 @@ export function calculateMonthlyAttendanceOverview(
     if (row.missingDays > 0) employeesWithUnmarked += 1;
   }
 
-  const totalLeaveDays = paidLeaveDays + sickLeaveDays + casualLeaveDays + leaveWithoutPayDays;
+  const totalLeaveDays = paidLeaveDays + sickLeaveDays + casualLeaveDays + leaveWithoutPayDays + generalLeaveDays;
   const totalTrackedWorkingDays = presentDays + absentDays + halfDays + totalLeaveDays;
 
   const attendancePercentage =
@@ -1153,6 +1499,8 @@ export function calculateMonthlyAttendanceOverview(
     period,
     totalActiveEmployees: activeEmployees.length,
     totalEligibleEmployees: filtered.length,
+    employeesWithAttendance,
+    employeesWithZeroAttendance,
     totalCompanies: selectedCompanyId !== 'all' ? 1 : distinctCompanies.size,
     presentDays,
     absentDays,
@@ -1165,6 +1513,7 @@ export function calculateMonthlyAttendanceOverview(
     leaveWithoutPayDays,
     totalLeaveDays,
     unmarkedDays,
+    totalWorkingDays: Math.round(totalWorkingDays * 10) / 10,
     totalPayableDays: Math.round(totalPayableDays * 10) / 10,
     totalOtHours: Math.round(totalOtHours * 10) / 10,
     attendancePercentage,

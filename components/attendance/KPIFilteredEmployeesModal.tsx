@@ -99,11 +99,11 @@ export function KPIFilteredEmployeesModal({
         list = monthlyData.filter((m) => m.holidays > 0);
         break;
       case 'lwp':
-        list = monthlyData.filter((m) => m.leaveWithoutPay > 0);
+        list = monthlyData.filter((m) => m.leaveWithoutPay + (m.generalLeaves || 0) > 0);
         break;
       case 'leave':
         list = monthlyData.filter(
-          (m) => m.paidLeave + m.sickLeave + m.casualLeave + m.leaveWithoutPay > 0
+          (m) => m.paidLeave + m.sickLeave + m.casualLeave + m.leaveWithoutPay + (m.generalLeaves || 0) > 0
         );
         break;
       case 'unmarked':
@@ -150,9 +150,9 @@ export function KPIFilteredEmployeesModal({
       case 'holiday':
         return `${emp.holidays} days`;
       case 'lwp':
-        return `${emp.leaveWithoutPay} days`;
+        return `${emp.leaveWithoutPay + (emp.generalLeaves || 0)} days`;
       case 'leave':
-        return `${emp.paidLeave + emp.sickLeave + emp.casualLeave + emp.leaveWithoutPay} days`;
+        return `${emp.paidLeave + emp.sickLeave + emp.casualLeave + emp.leaveWithoutPay + (emp.generalLeaves || 0)} days`;
       case 'unmarked':
         return `${emp.missingDays} unrecorded`;
       default:

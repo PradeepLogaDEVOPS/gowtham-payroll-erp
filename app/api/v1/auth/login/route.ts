@@ -3,7 +3,14 @@ import type { NextRequest } from 'next/server';
 import { UserRepository } from '@/lib/db/repositories/userRepository';
 import { sessionService } from '@/lib/auth/session';
 import { handleApiError } from '@/lib/auth/serverAuth';
-import { isSupabaseConfigured } from '@/lib/supabase/client';
+
+function isHttpsRequest(request: NextRequest): boolean {
+  const forwardedProto = request.headers.get('x-forwarded-proto');
+  if (forwardedProto) {
+    return forwardedProto.split(',')[0].trim().toLowerCase() === 'https';
+  }
+  return request.nextUrl.protocol === 'https:';
+}
 
 export async function POST(request: NextRequest) {
   try {
@@ -17,77 +24,49 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // 1. Attempt authentication with Supabase Auth if configured
-    let supabaseUser: { id: string; email?: string } | null = null;
-    let supabaseToken: string | null = null;
-
-    if (isSupabaseConfigured()) {
-      try {
-        const { createClient } = await import('@/lib/supabase/server');
-        const supabase = await createClient();
-        const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
-          email: email.trim(),
-          password,
-        });
-
-        if (!authError && authData?.session && authData?.user) {
-          supabaseUser = authData.user;
-          supabaseToken = authData.session.access_token;
-        }
-      } catch {
-        // Supabase is offline or unreachable; fall back to local database
-      }
-    }
-
-    // 2. Verify with database repository
     const userRepo = new UserRepository();
     let user = await userRepo.verifyCredentials(email, password);
 
-    // If initial admin is not seeded yet, seed and recheck
-    if (!user && !supabaseUser && email.toLowerCase().trim() === 'admin@gowtham.local') {
-      try {
-        const { seedInitialAdmin } = await import('@/lib/db/seed');
-        await seedInitialAdmin();
-        user = await userRepo.verifyCredentials(email, password);
-      } catch {
-        // ignore
-      }
+    if (!user && email.toLowerCase().trim() === 'admin@gowtham.local') {
+      const { seedInitialAdmin } = await import('@/lib/db/seed');
+      await seedInitialAdmin();
+      user = await userRepo.verifyCredentials(email, password);
     }
 
-    if (!user && !supabaseUser) {
+    if (!user) {
       return NextResponse.json(
         { ok: false, error: 'Invalid email or password' },
         { status: 401 }
       );
     }
 
-    const userId = user?.id || supabaseUser?.id || 'admin-local';
+    const userId = user.id;
+    await sessionService.cleanupExpired().catch(() => 0);
     const token = await sessionService.createSession(userId);
-    const assignedClientIds = user ? await userRepo.getAssignedClients(user.id) : [];
+    const assignedClientIds = await userRepo.getAssignedClients(user.id);
 
     const userProfile = {
       id: userId,
-      email: user?.email || supabaseUser?.email || email,
-      displayName: user?.display_name || email.split('@')[0],
-      role: user?.role || 'superAdmin',
-      isActive: user ? user.is_active === 1 : true,
+      email: user.email,
+      displayName: user.display_name,
+      role: user.role,
+      isActive: user.is_active === 1,
       assignedClientIds,
     };
 
     const response = NextResponse.json({
       ok: true,
       token,
-      supabaseToken: supabaseToken || undefined,
       user: userProfile,
     });
 
-    // Set __session cookie
+    // Set __session HttpOnly cookie (secure derived from actual request protocol)
     response.cookies.set('__session', token, {
       path: '/',
-      httpOnly: false, // Accessible by client auth context if needed
+      httpOnly: true,
       maxAge: 7 * 24 * 60 * 60,
       sameSite: 'strict',
-      secure: process.env.NODE_ENV === 'production',
+      secure: isHttpsRequest(request),
     });
 
     return response;

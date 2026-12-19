@@ -62,34 +62,55 @@ export function EmployeeDailyDetailModal({
         </DialogHeader>
 
         {/* Monthly Key Metrics Banner */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-2 my-2 bg-slate-50 dark:bg-slate-800/50 p-3 rounded-xl border border-slate-200 dark:border-slate-800 text-xs">
+        <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-2 my-2 bg-slate-50 dark:bg-slate-800/50 p-3 rounded-xl border border-slate-200 dark:border-slate-800 text-xs">
           <div>
-            <span className="text-slate-500 text-[11px] block">Present Days</span>
+            <span className="text-slate-500 text-[11px] block">Total W/D</span>
+            <span className="text-base font-bold text-slate-800 dark:text-slate-100">
+              {employeeMonthly.totalWorkingDays ?? (employeeMonthly.presentDays + (employeeMonthly.publicHolidays || 0) + employeeMonthly.halfDays * 0.5)}
+            </span>
+          </div>
+          <div>
+            <span className="text-slate-500 text-[11px] block">Present (P)</span>
             <span className="text-base font-bold text-emerald-600">{employeeMonthly.presentDays}</span>
           </div>
           <div>
-            <span className="text-slate-500 text-[11px] block">Absent Days</span>
+            <span className="text-slate-500 text-[11px] block">Public Holiday (PH)</span>
+            <span className="text-base font-bold text-cyan-600">{employeeMonthly.publicHolidays || 0}</span>
+          </div>
+          <div>
+            <span className="text-slate-500 text-[11px] block">Weekly Off (WO)</span>
+            <span className="text-base font-bold text-blue-600">{employeeMonthly.weeklyOff}</span>
+          </div>
+          <div>
+            <span className="text-slate-500 text-[11px] block">Absent (A)</span>
             <span className="text-base font-bold text-rose-600">{employeeMonthly.absentDays}</span>
           </div>
           <div>
-            <span className="text-slate-500 text-[11px] block">Half Days</span>
-            <span className="text-base font-bold text-amber-600">{employeeMonthly.halfDays}</span>
-          </div>
-          <div>
-            <span className="text-slate-500 text-[11px] block">Leaves (PL/SL/CL)</span>
-            <span className="text-base font-bold text-purple-600">
-              {employeeMonthly.paidLeave + employeeMonthly.sickLeave + employeeMonthly.casualLeave}
-            </span>
-          </div>
-          <div>
             <span className="text-slate-500 text-[11px] block">OT Hours</span>
-            <span className="text-base font-bold text-blue-600">{employeeMonthly.otHours}h</span>
+            <span className="text-base font-bold text-amber-600">{employeeMonthly.otHours}h</span>
           </div>
           <div>
             <span className="text-slate-500 text-[11px] block">Payable Days</span>
-            <span className="text-base font-bold text-slate-900 dark:text-white">
-              {employeeMonthly.totalPayableDays} / {employeeMonthly.totalCalendarDays}
+            <span className="text-base font-bold text-indigo-700 dark:text-indigo-300">
+              {employeeMonthly.totalPayableDays}
             </span>
+          </div>
+        </div>
+
+        {/* Payable Days Breakdown Card */}
+        <div className="p-3 bg-indigo-50/60 dark:bg-indigo-950/20 border border-indigo-200 dark:border-indigo-900/50 rounded-xl text-xs space-y-1.5">
+          <div className="flex items-center justify-between font-semibold text-indigo-950 dark:text-indigo-200">
+            <span>Payable Days Calculation Breakdown (Paharpur Policy)</span>
+            <span className="font-mono text-sm font-bold text-indigo-700 dark:text-indigo-300">
+              {employeeMonthly.totalPayableDays} Payable Days
+            </span>
+          </div>
+          <div className="text-[11px] font-mono text-indigo-900 dark:text-indigo-300 bg-white/80 dark:bg-slate-900/80 p-2 rounded border border-indigo-100 dark:border-indigo-900">
+            Payable Days = Present ({employeeMonthly.presentDays}) + PH ({employeeMonthly.publicHolidays || 0}) + (HD × 0.5 = {employeeMonthly.halfDays * 0.5}) = <span className="font-bold">{employeeMonthly.totalPayableDays} Days</span>
+          </div>
+          <div className="text-[10px] text-slate-600 dark:text-slate-400 flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span>• <strong>Excluded from Pay:</strong> Weekly Off ({employeeMonthly.weeklyOff} days), Absent ({employeeMonthly.absentDays} days), LWP ({employeeMonthly.leaveWithoutPay || 0} days)</span>
+            <span>• <strong>Total W/D:</strong> {employeeMonthly.totalWorkingDays} days (tracked separately)</span>
           </div>
         </div>
 

@@ -362,6 +362,35 @@ export const DEFAULT_COMPANY_SALARY_POLICY: CompanySalaryPolicy = {
   ],
 };
 
+export const AMMEGA_COMPANY_ID = 'comp_1796532811069_5qts1';
+
+/**
+ * Company-specific attendance code overrides under CompanySalaryPolicy.
+ * Only Ammega Poonamallee (CC-003) configures General Leave (L) as Unpaid (0 payable days).
+ */
+export const COMPANY_CUSTOM_ATTENDANCE_CODES: Record<
+  string,
+  NonNullable<CompanySalaryPolicy['customAttendanceCodes']>
+> = {
+  [AMMEGA_COMPANY_ID]: {
+    L: { label: 'General Leave (Unpaid)', payableRatio: 0, isLeave: true },
+  },
+};
+
+export function getCompanySalaryPolicyDefaults(companyId?: string): CompanySalaryPolicy {
+  if (!companyId) return DEFAULT_COMPANY_SALARY_POLICY;
+  const customCodes = COMPANY_CUSTOM_ATTENDANCE_CODES[companyId];
+  if (!customCodes) return DEFAULT_COMPANY_SALARY_POLICY;
+  return {
+    ...DEFAULT_COMPANY_SALARY_POLICY,
+    companyId,
+    customAttendanceCodes: {
+      ...(DEFAULT_COMPANY_SALARY_POLICY.customAttendanceCodes || {}),
+      ...customCodes,
+    },
+  };
+}
+
 // ─────────────────────────────────────────────────────────
 // Pure Calculation Helpers
 // ─────────────────────────────────────────────────────────

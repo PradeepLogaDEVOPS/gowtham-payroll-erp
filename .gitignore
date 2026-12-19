@@ -41,6 +41,7 @@ functions/lib
 
 # local database & storage
 storage/
+*.sqlite
 *.sqlite-journal
 *.sqlite-wal
 *.sqlite-shm

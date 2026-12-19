@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   FileText,
   Printer,
@@ -51,16 +51,22 @@ interface AttendanceReportsViewProps {
   clients: ClientCompany[];
   employees: Employee[];
   dailyRecords: DailyAttendanceRecord[];
+  loading?: boolean;
   initialCompanyId?: string;
   initialDate?: string;
+  onCompanyChange?: (companyId: string) => void;
+  onDateChange?: (date: string) => void;
 }
 
 export function AttendanceReportsView({
   clients,
   employees,
   dailyRecords,
+  loading = false,
   initialCompanyId = 'all',
   initialDate = '2026-11-01',
+  onCompanyChange,
+  onDateChange,
 }: AttendanceReportsViewProps) {
   const { toast } = useToast();
 
@@ -69,6 +75,14 @@ export function AttendanceReportsView({
   const [selectedDate, setSelectedDate] = useState<string>(initialDate);
   const [selectedDept, setSelectedDept] = useState<string>('all');
   const [searchEmp, setSearchEmp] = useState<string>('');
+
+  useEffect(() => {
+    onCompanyChange?.(selectedCompanyId);
+  }, [selectedCompanyId, onCompanyChange]);
+
+  useEffect(() => {
+    onDateChange?.(selectedDate);
+  }, [selectedDate, onDateChange]);
 
   // Collect distinct departments
   const departments = useMemo(() => {
@@ -129,7 +143,7 @@ export function AttendanceReportsView({
     if (reportType === 'leaveEmployees') {
       return {
         kind: 'records' as const,
-        items: records.filter((r) => ['PL', 'SL', 'CL', 'LWP'].includes(r.status)),
+        items: records.filter((r) => ['PL', 'SL', 'CL', 'LWP', 'L'].includes(r.status)),
       };
     }
     if (reportType === 'overtimeEmployees') {
@@ -424,7 +438,7 @@ export function AttendanceReportsView({
                 <strong>Date:</strong> {selectedDate}
               </div>
               <div>
-                <strong>Records Count:</strong> {reportData.items.length}
+                <strong>Records Count:</strong> {loading && dailyRecords.length === 0 ? '…' : reportData.items.length}
               </div>
               <div className="text-[10px] text-slate-400">
                 Generated: {new Date().toLocaleString('en-IN')}

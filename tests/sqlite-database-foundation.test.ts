@@ -102,7 +102,7 @@ describe('SQLITE RELATIONAL DATABASE & REPOSITORY FOUNDATION TEST SUITE', () => 
 
   it('3. should create Employee with sequential ID and 36 client fields', async () => {
     const code = await employeeRepo.generateNextCode();
-    expect(code).toBe('GE-EMP-0001');
+    expect(code).toBe('EMP0001');
 
     const emp = await employeeRepo.create({
       id: 'emp_01',
@@ -130,7 +130,7 @@ describe('SQLITE RELATIONAL DATABASE & REPOSITORY FOUNDATION TEST SUITE', () => 
       actual_gross_salary_paise: 2500000,
     });
 
-    expect(emp.employee_code).toBe('GE-EMP-0001');
+    expect(emp.employee_code).toBe('EMP0001');
     expect(emp.name).toBe('Pradeep Sharma');
     expect(emp.current_client_id).toBe('comp_paharpur');
     expect(emp.current_client_name).toBe('Paharpur Cooling Towers Ltd');

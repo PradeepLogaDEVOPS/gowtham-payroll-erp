@@ -289,8 +289,8 @@ describe('Phase 3: Attendance Management & Excel Integration', () => {
     expect(result.invalidRows.length).toBe(0);
     expect(result.validRows[0].matchedEmployeeId).toBe('emp-1');
     expect(result.validRows[1].status).toBe('HD');
-    // Automatic OT calculation: 08:30 to 19:30 = 11 hours net -> 8 regular hours + 3 calculated OT hours
-    expect(result.validRows[2].otHours).toBe(3);
+    // Explicit OT column (2) takes precedence over raw time-span calculation
+    expect(result.validRows[2].otHours).toBe(2);
   });
 
   // Scenario 5: Import an Excel file containing invalid Employee IDs
@@ -422,11 +422,11 @@ describe('Phase 3: Attendance Management & Excel Integration', () => {
     // Computation for 3,100 records should take less than 150ms
     expect(duration).toBeLessThan(150);
 
-    // Verify employee 1: 1 half day (0.5), 1 holiday (1.0), 4 weekly off (4.0), 25 present (25.0) -> Payable = 30.5
+    // Verify employee 1: 1 half day (0.5), 1 holiday (1.0), 4 weekly off (excluded), 25 present (25.0) -> Payable = 26.5
     const emp1 = monthlySummaries[0];
     expect(emp1.totalCalendarDays).toBe(31);
     expect(emp1.halfDays).toBe(1);
-    expect(emp1.totalPayableDays).toBe(30.5);
+    expect(emp1.totalPayableDays).toBe(26.5);
     expect(emp1.missingDays).toBe(0);
   });
 

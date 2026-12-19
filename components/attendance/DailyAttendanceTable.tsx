@@ -386,7 +386,7 @@ export function DailyAttendanceTable({
           updated.inTime = '09:00';
           updated.outTime = '13:30';
           updated.breakMinutes = 0;
-        } else if (['A', 'WO', 'PL', 'SL', 'CL', 'H', 'LWP', 'UNMARKED'].includes(value)) {
+        } else if (['A', 'WO', 'CO', 'PL', 'SL', 'CL', 'H', 'LWP', 'UNMARKED'].includes(value)) {
           updated.inTime = '';
           updated.outTime = '';
           updated.isNextDay = false;
@@ -619,7 +619,7 @@ export function DailyAttendanceTable({
       for (const empId of selectedEmpIds) {
         let inT = '09:00';
         let outT = '18:00';
-        if (['A', 'WO', 'PL', 'SL', 'CL', 'H', 'LWP', 'UNMARKED'].includes(statusToSet)) {
+        if (['A', 'WO', 'CO', 'PL', 'SL', 'CL', 'H', 'LWP', 'UNMARKED'].includes(statusToSet)) {
           inT = '';
           outT = '';
         } else if (statusToSet === 'HD') {
@@ -1059,6 +1059,12 @@ export function DailyAttendanceTable({
               <SelectItem value="A">Absent (A)</SelectItem>
               <SelectItem value="HD">Half Day (HD)</SelectItem>
               <SelectItem value="WO">Weekly Off (WO)</SelectItem>
+              <SelectItem value="CO">Compensatory Off (CO)</SelectItem>
+              <SelectItem value="CL">Casual Leave (CL)</SelectItem>
+              <SelectItem value="L">Leave (L)</SelectItem>
+              <SelectItem value="CHD">Compensatory Holiday (CHD)</SelectItem>
+              <SelectItem value="NH">National Holiday (NH)</SelectItem>
+              <SelectItem value="FH">Festival Holiday (FH)</SelectItem>
               <SelectItem value="leaves">Leaves (PL/SL/CL/LWP)</SelectItem>
               <SelectItem value="H">Holiday (H)</SelectItem>
             </SelectContent>
@@ -1186,6 +1192,12 @@ export function DailyAttendanceTable({
           </span>
           <span className="text-blue-700 dark:text-blue-400">
             Weekly Off: <strong>{summaryCounts.weeklyOff}</strong>
+          </span>
+          <span className="text-blue-700 dark:text-blue-300">
+            CO: <strong>{summaryCounts.compensatoryOff}</strong>
+          </span>
+          <span className="text-teal-700 dark:text-teal-400">
+            CL: <strong>{summaryCounts.casualLeave}</strong>
           </span>
           <span className="text-purple-700 dark:text-purple-400">
             Leave: <strong>{summaryCounts.totalLeave}</strong>
@@ -1343,7 +1355,7 @@ export function DailyAttendanceTable({
                           disabled={
                             !isEditable ||
                             !elig.isEligible ||
-                            ['A', 'WO', 'PL', 'SL', 'CL', 'H', 'LWP', 'UNMARKED'].includes(state.status)
+                            ['A', 'WO', 'CO', 'PL', 'SL', 'CL', 'H', 'LWP', 'UNMARKED'].includes(state.status)
                           }
                         />
                       </td>
@@ -1366,7 +1378,7 @@ export function DailyAttendanceTable({
                             disabled={
                               !isEditable ||
                               !elig.isEligible ||
-                              ['A', 'WO', 'PL', 'SL', 'CL', 'H', 'LWP', 'UNMARKED'].includes(state.status)
+                              ['A', 'WO', 'CO', 'PL', 'SL', 'CL', 'H', 'LWP', 'UNMARKED'].includes(state.status)
                             }
                           />
                           <button
@@ -1375,7 +1387,7 @@ export function DailyAttendanceTable({
                             disabled={
                               !isEditable ||
                               !elig.isEligible ||
-                              ['A', 'WO', 'PL', 'SL', 'CL', 'H', 'LWP', 'UNMARKED'].includes(state.status)
+                              ['A', 'WO', 'CO', 'PL', 'SL', 'CL', 'H', 'LWP', 'UNMARKED'].includes(state.status)
                             }
                             className={`px-1 py-0.5 rounded text-[10px] font-mono font-bold border transition-colors ${
                               state.isNextDay
@@ -1404,7 +1416,7 @@ export function DailyAttendanceTable({
                           disabled={
                             !isEditable ||
                             !elig.isEligible ||
-                            ['A', 'WO', 'PL', 'SL', 'CL', 'H', 'LWP', 'UNMARKED'].includes(state.status)
+                            ['A', 'WO', 'CO', 'PL', 'SL', 'CL', 'H', 'LWP', 'UNMARKED'].includes(state.status)
                           }
                         />
                       </td>
@@ -1467,6 +1479,9 @@ export function DailyAttendanceTable({
                             <SelectItem value="WO">
                               <span className="font-semibold text-blue-600 mr-1">WO</span> - Weekly Off
                             </SelectItem>
+                            <SelectItem value="CO">
+                              <span className="font-semibold text-blue-700 mr-1">CO</span> - Compensatory Off
+                            </SelectItem>
                             <SelectItem value="PL">
                               <span className="font-semibold text-indigo-600 mr-1">PL</span> - Paid Leave
                             </SelectItem>
@@ -1475,6 +1490,21 @@ export function DailyAttendanceTable({
                             </SelectItem>
                             <SelectItem value="CL">
                               <span className="font-semibold text-teal-600 mr-1">CL</span> - Casual Leave
+                            </SelectItem>
+                            <SelectItem value="L">
+                              <span className="font-semibold text-fuchsia-600 mr-1">L</span> - General Leave
+                            </SelectItem>
+                            <SelectItem value="PH">
+                              <span className="font-semibold text-cyan-600 mr-1">PH</span> - Public Holiday
+                            </SelectItem>
+                            <SelectItem value="NH">
+                              <span className="font-semibold text-cyan-700 mr-1">NH</span> - National Holiday
+                            </SelectItem>
+                            <SelectItem value="FH">
+                              <span className="font-semibold text-violet-600 mr-1">FH</span> - Festival Holiday
+                            </SelectItem>
+                            <SelectItem value="CHD">
+                              <span className="font-semibold text-sky-600 mr-1">CHD</span> - Compensatory Holiday
                             </SelectItem>
                             <SelectItem value="H">
                               <span className="font-semibold text-cyan-600 mr-1">H</span> - Holiday
