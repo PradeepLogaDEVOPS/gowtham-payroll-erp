@@ -187,12 +187,20 @@ export async function POST(request: NextRequest) {
 
         const rowOt = row.otHours !== undefined ? Number(row.otHours) : undefined;
         const rowAppOt = row.approvedOtHours !== undefined ? Number(row.approvedOtHours) : undefined;
-        const otHours = (rowOt !== undefined && !isNaN(rowOt) && rowOt >= 0) ? rowOt : hoursCalc.otHours;
-        const approvedOtHours = (rowAppOt !== undefined && !isNaN(rowAppOt) && rowAppOt >= 0)
-          ? rowAppOt
-          : otHours;
+        const otHours =
+          rowOt !== undefined && Number.isFinite(rowOt) && rowOt >= -200 && rowOt <= 300
+            ? rowOt
+            : hoursCalc.otHours;
+        const approvedOtHours =
+          rowAppOt !== undefined && Number.isFinite(rowAppOt) && rowAppOt >= -200 && rowAppOt <= 300
+            ? rowAppOt
+            : otHours;
         const regularHours = hoursCalc.regularHours > 0 ? hoursCalc.regularHours : (finalStatus === 'P' ? 8.0 : finalStatus === 'HD' ? 4.0 : 0);
-        const workingHours = hoursCalc.netWorkingHours > 0 ? hoursCalc.netWorkingHours : (regularHours + otHours);
+        const workingHours = hoursCalc.netWorkingHours > 0 ? hoursCalc.netWorkingHours : Math.max(0, regularHours + otHours);
+        const finalRemarks =
+          otHours < 0
+            ? [remarks, `Signed incentive/OT adjustment: ${otHours}h`].filter(Boolean).join(' | ')
+            : remarks;
 
         validRecords.push({
           employeeId: matchedEmp.id,
@@ -210,7 +218,7 @@ export async function POST(request: NextRequest) {
           regularHours,
           otHours,
           approvedOtHours,
-          remarks,
+          remarks: finalRemarks,
           isOverwrite: existingDbKeys.has(`${matchedEmp.id}_${date}`),
         });
       }

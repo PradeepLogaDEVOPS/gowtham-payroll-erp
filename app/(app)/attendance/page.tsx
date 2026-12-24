@@ -545,6 +545,7 @@ export default function AttendancePage() {
             selectedClientId={effectiveClientId}
             year={selectedYear}
             month={selectedMonth}
+            userRole={userDoc?.role}
             onYearChange={setSelectedYear}
             onMonthChange={setSelectedMonth}
             onExportMonthly={() => setIsExportOpen(true)}

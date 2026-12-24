@@ -900,9 +900,19 @@ export function calculateCentralizedPayroll(
     });
   }
 
-  // Attendance Bonus Check (Mandatory Total Paid Days rule: >=27 -> 750, 26 -> 500, <=25 -> 0)
+  // Attendance Bonus Check (uses configured formula if provided, else fallback rule)
   if (policy.attendanceBonus?.enabled) {
-    const bonusAmt = calculateAttendanceBonusFromPaidDays(payableDays);
+    const customAttFormula = (policy.attendanceBonus as any)?.formulaText as string | undefined;
+    let bonusAmt: number | null = null;
+    if (customAttFormula && customAttFormula.trim()) {
+      const evalRes = evaluateFormula(customAttFormula, evaluatedAmounts);
+      if (evalRes.success && Number.isFinite(evalRes.value)) {
+        bonusAmt = Math.max(0, Math.round(evalRes.value));
+      }
+    }
+    if (bonusAmt === null) {
+      bonusAmt = calculateAttendanceBonusFromPaidDays(payableDays);
+    }
     if (bonusAmt > 0) {
       totalEarnedGross = addMoney(totalEarnedGross, bonusAmt);
       totalFixedGross = addMoney(totalFixedGross, bonusAmt);
@@ -913,7 +923,7 @@ export function calculateCentralizedPayroll(
         fixedAmount: bonusAmt,
         earnedAmount: bonusAmt,
         calculationType: 'fixed',
-        formula: `Total Paid Days (${payableDays}) >= 27 ? 750 : === 26 ? 500 : 0`,
+        formula: customAttFormula?.trim() || `Total Paid Days (${payableDays}) >= 27 ? 750 : === 26 ? 500 : 0`,
         explanation: `Attendance Bonus: ₹${bonusAmt}`,
         isAttendanceDependent: true,
       });

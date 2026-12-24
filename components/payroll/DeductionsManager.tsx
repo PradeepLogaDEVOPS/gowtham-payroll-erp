@@ -7,10 +7,12 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from '@/components/ui/table';
-import { Search, Plus, CheckCircle2, RefreshCw, AlertTriangle } from 'lucide-react';
+import { Search, Plus, CheckCircle2, RefreshCw, AlertTriangle, Download, Upload } from 'lucide-react';
 import { formatINR } from '@/lib/salary/calculations';
 import type { ProcessedPayrollEmployeeRow } from '@/lib/payroll/payrollProcessingEngine';
 import { useClients } from '@/lib/hooks/useClients';
+import { downloadDeductionsTemplate } from '@/lib/excel/deductionsExcel';
+import { BulkDeductionsImportModal } from './BulkDeductionsImportModal';
 import {
   fetchPayrollDeductionsShared,
   fetchPayrollProcessShared,
@@ -61,6 +63,7 @@ export function DeductionsManager({ initialCompanyId, initialPeriod, rows = [], 
   const [approvalStatus, setApprovalStatus] = useState<'pending' | 'approved' | 'rejected'>('approved');
   const [confirmingBulk, setConfirmingBulk] = useState(false);
   const [confirmZeroStep, setConfirmZeroStep] = useState(false);
+  const [bulkImportOpen, setBulkImportOpen] = useState(false);
   const [resolvedRunStatus, setResolvedRunStatus] = useState<string | undefined>(runStatus);
 
   useEffect(() => {
@@ -460,7 +463,52 @@ export function DeductionsManager({ initialCompanyId, initialPeriod, rows = [], 
                 </SelectContent>
               </Select>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 text-xs"
+                onClick={() => {
+                  const activeComp = companies.find((c) => c.id === selectedCompanyId);
+                  const dedMap = new Map(deductions.map((d) => [d.id, d]));
+                  downloadDeductionsTemplate({
+                    companyName: activeComp?.name || 'Company',
+                    companyCode: activeComp?.code,
+                    period,
+                    employees: employees.map((emp) => {
+                      const d = dedMap.get(emp.id);
+                      return {
+                        employeeCode: emp.employee_code,
+                        employeeName: emp.name,
+                        canteen: d && d.hasSavedRecord ? d.canteen : null,
+                        uniform: d && d.hasSavedRecord ? d.uniform : null,
+                        advance: d && d.hasSavedRecord ? d.advance : null,
+                        room: d && d.hasSavedRecord ? d.room : null,
+                        lwf: d && d.hasSavedRecord ? d.lwf : null,
+                        employerLwf: d && d.hasSavedRecord ? d.employerLwf : null,
+                        serviceCharge: d && d.hasSavedRecord ? d.serviceCharge : null,
+                        employerUniform: d && d.hasSavedRecord ? d.employerUniform : null,
+                      };
+                    }),
+                  });
+                }}
+                disabled={loading || employees.length === 0 || !selectedCompanyId}
+              >
+                <Download className="h-3.5 w-3.5 mr-1 text-slate-700" />
+                Download Excel Template
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 text-xs border-emerald-200 text-emerald-800 hover:bg-emerald-50"
+                onClick={() => setBulkImportOpen(true)}
+                disabled={loading || employees.length === 0 || !selectedCompanyId || isDeductionLocked}
+              >
+                <Upload className="h-3.5 w-3.5 mr-1 text-emerald-700" />
+                Import Excel
+              </Button>
               <Badge variant="outline" className="text-xs">
                 {loadError
                   ? 'Status Unavailable (Load Failed)'
@@ -596,6 +644,23 @@ export function DeductionsManager({ initialCompanyId, initialPeriod, rows = [], 
           </div>
         </CardContent>
       </Card>
+
+      <BulkDeductionsImportModal
+        open={bulkImportOpen}
+        onOpenChange={setBulkImportOpen}
+        clientId={selectedCompanyId}
+        companyName={companies.find((c) => c.id === selectedCompanyId)?.name || 'Company'}
+        period={period}
+        isLocked={isDeductionLocked}
+        onImported={async () => {
+          invalidatePayrollDeductionsCache(selectedCompanyId, period);
+          invalidatePayrollProcessCache(selectedCompanyId, period);
+          await loadData(true);
+          if (onDeductionSaved) {
+            await onDeductionSaved();
+          }
+        }}
+      />
     </div>
   );
 }

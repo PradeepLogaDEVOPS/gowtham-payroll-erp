@@ -1186,7 +1186,11 @@ export class SalaryRepository {
   /**
    * List all component definitions
    */
-  async listComponentDefinitions(): Promise<SalaryComponentDefinition[]> {
+  async listComponentDefinitions(clientId?: string): Promise<Array<SalaryComponentDefinition & {
+    policyStatus?: 'global_default' | 'company_custom' | 'inactive';
+    ruleMode?: string;
+    visualRulesJson?: string | null;
+  }>> {
     const rows = await queryAll<any>(
       {
         sql: `SELECT * FROM salary_component_definitions ORDER BY sort_order ASC`,
@@ -1194,13 +1198,48 @@ export class SalaryRepository {
       this.c
     );
 
-    return rows.map((r) => {
+    // Batch-load active formula versions so company-scoped views never N+1 query
+    const versionRows = await queryAll<any>(
+      {
+        sql: `SELECT * FROM salary_component_formula_versions
+              ORDER BY version DESC, created_at DESC`,
+      },
+      this.c
+    ).catch(() => [] as any[]);
+
+    const targetScope = clientId && clientId !== 'all' ? clientId : 'all';
+    const companyVersionByCode = new Map<string, any>();
+    const globalVersionByCode = new Map<string, any>();
+    for (const v of versionRows) {
+      if (v.is_active === 0) continue;
+      if (v.client_scope === targetScope && targetScope !== 'all' && !companyVersionByCode.has(v.component_code)) {
+        companyVersionByCode.set(v.component_code, v);
+      } else if ((v.client_scope === 'all' || !v.client_scope) && !globalVersionByCode.has(v.component_code)) {
+        globalVersionByCode.set(v.component_code, v);
+      }
+    }
+
+    const mapped = rows.map((r) => {
+      const companyVer = targetScope !== 'all' ? companyVersionByCode.get(r.code) : undefined;
+      const globalVer = globalVersionByCode.get(r.code);
+      const effectiveVer = companyVer || globalVer;
+
+      const resolvedFormulaText = effectiveVer?.formula_text ?? r.formula_text ?? undefined;
+      const resolvedFormulaDefJson = effectiveVer?.formula_definition_json ?? r.formula_definition_json ?? undefined;
+
       let formulaDef: any = undefined;
-      if (r.formula_definition_json) {
+      if (resolvedFormulaDefJson) {
         try {
-          formulaDef = JSON.parse(r.formula_definition_json);
+          formulaDef = JSON.parse(resolvedFormulaDefJson);
         } catch {}
       }
+
+      const policyStatus: 'global_default' | 'company_custom' | 'inactive' =
+        r.is_active === 0
+          ? 'inactive'
+          : companyVer
+          ? 'company_custom'
+          : 'global_default';
 
       return {
         id: r.id,
@@ -1210,19 +1249,65 @@ export class SalaryRepository {
         inputMethod: r.input_method,
         isOverridable: r.is_overridable === 1,
         description: r.description || undefined,
-        formulaText: r.formula_text || undefined,
-        formulaDefinitionJson: r.formula_definition_json || undefined,
+        formulaText: resolvedFormulaText,
+        formulaDefinitionJson: resolvedFormulaDefJson,
         formulaDefinition: formulaDef,
-        clientScope: r.client_scope || 'all',
-        effectiveFrom: r.effective_from || undefined,
-        effectiveTo: r.effective_to || undefined,
-        formulaVersion: r.formula_version || 1,
+        clientScope: companyVer ? companyVer.client_scope : (globalVer?.client_scope || r.client_scope || 'all'),
+        effectiveFrom: effectiveVer?.effective_from || r.effective_from || undefined,
+        effectiveTo: effectiveVer?.effective_to || r.effective_to || undefined,
+        formulaVersion: effectiveVer?.version || r.formula_version || 1,
         sortOrder: r.sort_order,
         isActive: r.is_active === 1,
         createdAt: r.created_at,
         updatedAt: r.updated_at,
+        policyStatus,
+        ruleMode: effectiveVer?.rule_mode || 'advanced',
+        visualRulesJson: effectiveVer?.visual_rules_json || null,
       };
     });
+
+    // Ensure Conveyance is always available in Formula Studio without requiring a DB migration
+    if (!mapped.some((m) => m.code === 'conveyance')) {
+      const companyVer = targetScope !== 'all' ? companyVersionByCode.get('conveyance') : undefined;
+      const globalVer = globalVersionByCode.get('conveyance');
+      const effectiveVer = companyVer || globalVer;
+      const defaultConvExpr = 'ROUND((actual_conveyance / 30) * payable_days, 0)';
+      let convDef: any = undefined;
+      if (effectiveVer?.formula_definition_json) {
+        try {
+          convDef = JSON.parse(effectiveVer.formula_definition_json);
+        } catch {}
+      }
+      mapped.splice(
+        Math.min(5, mapped.length),
+        0,
+        {
+          id: 'cmp_conveyance_virtual',
+          code: 'conveyance',
+          name: 'Earned Conveyance Allowance',
+          category: 'earning',
+          inputMethod: 'formula',
+          isOverridable: true,
+          description: 'Conveyance allowance pro-rated on 30 days',
+          formulaText: effectiveVer?.formula_text ?? defaultConvExpr,
+          formulaDefinitionJson: effectiveVer?.formula_definition_json,
+          formulaDefinition: convDef,
+          clientScope: companyVer ? companyVer.client_scope : (globalVer?.client_scope || 'all'),
+          effectiveFrom: effectiveVer?.effective_from || '2026-01-01',
+          effectiveTo: effectiveVer?.effective_to || undefined,
+          formulaVersion: effectiveVer?.version || 1,
+          sortOrder: 55,
+          isActive: true,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          policyStatus: companyVer ? 'company_custom' : 'global_default',
+          ruleMode: effectiveVer?.rule_mode || 'visual',
+          visualRulesJson: effectiveVer?.visual_rules_json || null,
+        }
+      );
+    }
+
+    return mapped;
   }
 
   /**
@@ -1239,67 +1324,102 @@ export class SalaryRepository {
       clientScope?: string;
       effectiveFrom?: string;
       effectiveTo?: string;
+      ruleMode?: string;
+      visualRulesJson?: string | null;
       changeReason?: string;
       updatedBy?: string;
+      saveMode?: 'draft' | 'activate';
+      isActive?: boolean;
     }
-  ): Promise<void> {
+  ): Promise<{ version?: number }> {
     const now = new Date().toISOString();
-    const sets: string[] = ['updated_at = ?'];
-    const args: any[] = [now];
+    const targetScope = data.clientScope || 'all';
+    const isGlobalUpdate = targetScope === 'all';
+    const isDraft = data.saveMode === 'draft';
+    const versionActiveFlag = isDraft ? 0 : (data.isActive === false ? 0 : 1);
 
-    if (data.inputMethod !== undefined) {
-      sets.push('input_method = ?');
-      args.push(data.inputMethod);
+    // CRITICAL: Never overwrite the global salary_component_definitions row when saving a company-specific override or a Draft
+    if (isGlobalUpdate && !isDraft) {
+      const sets: string[] = ['updated_at = ?'];
+      const args: any[] = [now];
+
+      if (data.inputMethod !== undefined) {
+        sets.push('input_method = ?');
+        args.push(data.inputMethod);
+      }
+
+      if (data.isOverridable !== undefined) {
+        sets.push('is_overridable = ?');
+        args.push(data.isOverridable ? 1 : 0);
+      }
+
+      if (data.description !== undefined) {
+        sets.push('description = ?');
+        args.push(data.description);
+      }
+
+      if (data.formulaText !== undefined) {
+        sets.push('formula_text = ?');
+        args.push(data.formulaText);
+      }
+
+      if (data.formulaDefinitionJson !== undefined) {
+        sets.push('formula_definition_json = ?');
+        args.push(data.formulaDefinitionJson);
+      }
+
+      if (data.clientScope !== undefined && data.clientScope === 'all') {
+        sets.push('client_scope = ?');
+        args.push(data.clientScope);
+      }
+
+      if (data.effectiveFrom !== undefined) {
+        sets.push('effective_from = ?');
+        args.push(data.effectiveFrom);
+      }
+
+      if (data.effectiveTo !== undefined) {
+        sets.push('effective_to = ?');
+        args.push(data.effectiveTo);
+      }
+
+      args.push(code);
+
+      await execute(
+        {
+          sql: `UPDATE salary_component_definitions SET ${sets.join(', ')} WHERE code = ?`,
+          args,
+        },
+        this.c
+      );
     }
-
-    if (data.isOverridable !== undefined) {
-      sets.push('is_overridable = ?');
-      args.push(data.isOverridable ? 1 : 0);
-    }
-
-    if (data.description !== undefined) {
-      sets.push('description = ?');
-      args.push(data.description);
-    }
-
-    if (data.formulaText !== undefined) {
-      sets.push('formula_text = ?');
-      args.push(data.formulaText);
-    }
-
-    if (data.formulaDefinitionJson !== undefined) {
-      sets.push('formula_definition_json = ?');
-      args.push(data.formulaDefinitionJson);
-    }
-
-    if (data.clientScope !== undefined) {
-      sets.push('client_scope = ?');
-      args.push(data.clientScope);
-    }
-
-    if (data.effectiveFrom !== undefined) {
-      sets.push('effective_from = ?');
-      args.push(data.effectiveFrom);
-    }
-
-    if (data.effectiveTo !== undefined) {
-      sets.push('effective_to = ?');
-      args.push(data.effectiveTo);
-    }
-
-    args.push(code);
-
-    await execute(
-      {
-        sql: `UPDATE salary_component_definitions SET ${sets.join(', ')} WHERE code = ?`,
-        args,
-      },
-      this.c
-    );
 
     // If formula was configured or changed, maintain formula version history
     if (data.formulaText !== undefined || data.formulaDefinitionJson !== undefined) {
       try {
+        if (code === 'conveyance') {
+          await execute(
+            {
+              sql: `INSERT OR IGNORE INTO salary_component_definitions (
+                id, code, name, category, input_method, is_overridable, description, sort_order, is_active, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+              args: [
+                'cmp_def_conveyance',
+                'conveyance',
+                'Earned Conveyance Allowance',
+                'earning',
+                'formula',
+                1,
+                'Conveyance allowance pro-rated on 30 days',
+                55,
+                now,
+                now,
+              ],
+            },
+            this.c
+          );
+        }
+
         const vRow = await queryOne<{ max_v: number }>(
           {
             sql: `SELECT COALESCE(MAX(version), 0) as max_v FROM salary_component_formula_versions WHERE component_code = ?`,
@@ -1310,14 +1430,15 @@ export class SalaryRepository {
         const nextVersion = (vRow?.max_v || 0) + 1;
         const vId = `fver_${code}_v${nextVersion}_${Date.now()}`;
 
-        // Also update formula_version on definition
-        await execute(
-          {
-            sql: `UPDATE salary_component_definitions SET formula_version = ? WHERE code = ?`,
-            args: [nextVersion, code],
-          },
-          this.c
-        );
+        if (isGlobalUpdate && !isDraft) {
+          await execute(
+            {
+              sql: `UPDATE salary_component_definitions SET formula_version = ? WHERE code = ?`,
+              args: [nextVersion, code],
+            },
+            this.c
+          );
+        }
 
         let fName = `${code} formula`;
         if (data.formulaDefinitionJson) {
@@ -1332,8 +1453,9 @@ export class SalaryRepository {
             sql: `INSERT INTO salary_component_formula_versions (
               id, component_code, version, formula_name, formula_text,
               formula_definition_json, client_scope, effective_from, effective_to,
+              is_active, rule_mode, visual_rules_json,
               change_reason, created_by, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             args: [
               vId,
               code,
@@ -1341,10 +1463,15 @@ export class SalaryRepository {
               fName,
               data.formulaText || '',
               data.formulaDefinitionJson || '{}',
-              data.clientScope || 'all',
+              targetScope,
               data.effectiveFrom || '2026-01-01',
               data.effectiveTo || null,
-              data.changeReason || 'Formula updated via Component Config modal',
+              versionActiveFlag,
+              data.ruleMode || 'advanced',
+              data.visualRulesJson || null,
+              isDraft
+                ? data.changeReason || 'Saved as Draft via Visual Formula Builder'
+                : data.changeReason || 'Formula updated via Tab C Formula Builder',
               data.updatedBy || 'admin',
               now,
             ],
@@ -1366,12 +1493,16 @@ export class SalaryRepository {
               'UPDATE_COMPONENT_FORMULA',
               'salary_components',
               code,
-              null,
+              isGlobalUpdate ? null : targetScope,
               null,
               JSON.stringify({
                 code,
+                clientScope: targetScope,
+                effectiveFrom: data.effectiveFrom || '2026-01-01',
+                effectiveTo: data.effectiveTo || null,
                 formulaText: data.formulaText,
                 inputMethod: data.inputMethod,
+                ruleMode: data.ruleMode || 'advanced',
                 version: nextVersion,
               }),
               data.changeReason || 'Formula configuration updated',
@@ -1381,38 +1512,174 @@ export class SalaryRepository {
           },
           this.c
         ).catch(() => {});
+
+        return { version: nextVersion };
       } catch (e) {
         console.warn('Failed to record formula version history:', e);
       }
     }
+    return {};
+  }
+
+  /**
+   * Rollback a component formula to a historical version by creating a new sequential version
+   */
+  async rollbackComponentFormulaVersion(params: {
+    code: string;
+    targetVersionId: string;
+    clientScope?: string;
+    changeReason: string;
+    updatedBy: string;
+  }): Promise<{ newVersion: number }> {
+    const target = await queryOne<any>(
+      {
+        sql: `SELECT * FROM salary_component_formula_versions WHERE id = ? AND component_code = ?`,
+        args: [params.targetVersionId, params.code],
+      },
+      this.c
+    );
+    if (!target) {
+      throw new Error('Target formula version not found');
+    }
+    const scope = params.clientScope || target.client_scope || 'all';
+    const res = await this.updateComponentDefinition(params.code, {
+      formulaText: target.formula_text,
+      formulaDefinitionJson: target.formula_definition_json,
+      clientScope: scope,
+      effectiveFrom: target.effective_from || '2026-01-01',
+      effectiveTo: target.effective_to || undefined,
+      ruleMode: target.rule_mode || 'advanced',
+      visualRulesJson: target.visual_rules_json || null,
+      changeReason: params.changeReason || `Rollback to v${target.version}`,
+      updatedBy: params.updatedBy,
+    });
+    return { newVersion: res.version || 1 };
+  }
+
+  async activateFormulaVersion(params: {
+    code: string;
+    targetVersionId: string;
+    updatedBy: string;
+  }): Promise<{ version: number }> {
+    const target = await queryOne<any>(
+      {
+        sql: `SELECT * FROM salary_component_formula_versions WHERE id = ? AND component_code = ?`,
+        args: [params.targetVersionId, params.code],
+      },
+      this.c
+    );
+    if (!target) {
+      throw new Error('Draft formula version not found');
+    }
+    await execute(
+      {
+        sql: `UPDATE salary_component_formula_versions SET is_active = 1 WHERE id = ?`,
+        args: [params.targetVersionId],
+      },
+      this.c
+    );
+    if (target.client_scope === 'all') {
+      await execute(
+        {
+          sql: `UPDATE salary_component_definitions SET formula_text = ?, formula_definition_json = ?, formula_version = ?, updated_at = ? WHERE code = ?`,
+          args: [target.formula_text, target.formula_definition_json, target.version, new Date().toISOString(), params.code],
+        },
+        this.c
+      );
+    }
+    return { version: target.version };
+  }
+
+  /**
+   * Reset a company override back to Global Default by deactivating active company-scoped versions
+   */
+  async deactivateCompanyFormulaOverride(params: {
+    code: string;
+    clientScope: string;
+    changeReason: string;
+    updatedBy: string;
+  }): Promise<void> {
+    if (!params.clientScope || params.clientScope === 'all') {
+      throw new Error('Cannot deactivate global default scope');
+    }
+    const now = new Date().toISOString();
+    await execute(
+      {
+        sql: `UPDATE salary_component_formula_versions
+              SET is_active = 0
+              WHERE component_code = ? AND client_scope = ?`,
+        args: [params.code, params.clientScope],
+      },
+      this.c
+    );
+    await execute(
+      {
+        sql: `INSERT INTO audit_logs (
+          id, user_id, user_email, action, module, record_id, client_id,
+          previous_value_json, new_value_json, reason, ip_address, timestamp
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        args: [
+          `aud_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+          params.updatedBy,
+          params.updatedBy,
+          'RESET_COMPONENT_FORMULA_TO_GLOBAL',
+          'salary_components',
+          params.code,
+          params.clientScope,
+          null,
+          JSON.stringify({ code: params.code, clientScope: params.clientScope, isActive: 0 }),
+          params.changeReason || 'Reset company formula override to Global Default',
+          '127.0.0.1',
+          now,
+        ],
+      },
+      this.c
+    ).catch(() => {});
   }
 
   /**
    * List formula version history for a component
    */
-  async listComponentFormulaVersions(code: string): Promise<Array<{
+  async listComponentFormulaVersions(code: string, clientScope?: string): Promise<Array<{
     id: string;
     componentCode: string;
     version: number;
     formulaName: string;
     formulaText: string;
     formulaDefinitionJson: string;
+    clientScope: string;
+    effectiveFrom: string | null;
+    effectiveTo: string | null;
+    isActive: boolean;
+    ruleMode: string;
+    visualRulesJson: string | null;
     changeReason: string | null;
     createdBy: string;
     createdAt: string;
   }>> {
-    return queryAll<any>(
+    const scopeFilter = clientScope ? `AND (client_scope = ? OR client_scope = 'all')` : '';
+    const args = clientScope ? [code, clientScope] : [code];
+    const rows = await queryAll<any>(
       {
         sql: `SELECT id, component_code as componentCode, version, formula_name as formulaName,
                      formula_text as formulaText, formula_definition_json as formulaDefinitionJson,
+                     COALESCE(client_scope, 'all') as clientScope,
+                     effective_from as effectiveFrom, effective_to as effectiveTo,
+                     COALESCE(is_active, 1) as isActive,
+                     COALESCE(rule_mode, 'advanced') as ruleMode,
+                     visual_rules_json as visualRulesJson,
                      change_reason as changeReason, created_by as createdBy, created_at as createdAt
               FROM salary_component_formula_versions
-              WHERE component_code = ?
-              ORDER BY version DESC`,
-        args: [code],
+              WHERE component_code = ? ${scopeFilter}
+              ORDER BY version DESC, created_at DESC`,
+        args,
       },
       this.c
     );
+    return rows.map((r) => ({
+      ...r,
+      isActive: r.isActive === 1 || r.isActive === true,
+    }));
   }
 
   /**

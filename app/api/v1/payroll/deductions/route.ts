@@ -3,6 +3,10 @@ import type { NextRequest } from 'next/server';
 import { getDatabaseClient, queryAll, queryOne, execute } from '@/lib/db/sqlite';
 import { requireAuth, requireRole, requireClientAccess, handleApiError } from '@/lib/auth/serverAuth';
 import { PayrollProcessingEngine } from '@/lib/payroll/payrollProcessingEngine';
+import {
+  previewBulkDeductionsImport,
+  commitBulkDeductionsImport,
+} from '@/lib/payroll/bulkDeductionsService';
 
 export async function GET(request: NextRequest) {
   try {
@@ -110,6 +114,33 @@ export async function POST(request: NextRequest) {
     const cols = await queryAll<{ name: string }>({ sql: `PRAGMA table_info(payroll_manual_deductions)`, args: [] }, db);
     const hasConfirmCols = cols.some((c) => c.name === 'is_confirmed');
     const hasManualPtCols = cols.some((c) => c.name === 'pt_paise');
+
+    // Bulk Excel Import Preview (read-only, zero DB writes)
+    if (action === 'bulk_import_preview') {
+      const rows = Array.isArray(body.rows) ? body.rows : [];
+      const preview = await previewBulkDeductionsImport(db, { clientId, period, rows });
+      return NextResponse.json({ ok: true, preview });
+    }
+
+    // Bulk Excel Import Commit (atomic transaction)
+    if (action === 'bulk_import_commit') {
+      if (body.explicitConfirmation !== true) {
+        return NextResponse.json(
+          { ok: false, error: 'Explicit confirmation is required to commit bulk deductions import.' },
+          { status: 400 }
+        );
+      }
+      const rows = Array.isArray(body.rows) ? body.rows : [];
+      const result = await commitBulkDeductionsImport(db, {
+        clientId,
+        period,
+        rows,
+        importHash: body.importHash,
+        reason: body.reason,
+        actor: { id: user.id, email: user.email || user.id },
+      });
+      return NextResponse.json({ ok: true, result });
+    }
 
     // Bulk explicit zero confirmation for unconfirmed employees in this company & period
     if (action === 'confirm_zero_bulk') {

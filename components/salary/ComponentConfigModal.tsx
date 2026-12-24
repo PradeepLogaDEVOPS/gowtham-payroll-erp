@@ -41,7 +41,11 @@ interface ComponentConfigModalProps {
   onOpenChange: (open: boolean) => void;
   componentDef: SalaryComponentDefinition | null;
   allComponents?: SalaryComponentDefinition[];
-  onSaved: () => void;
+  clients?: Array<{ id: string; name: string; clientCode?: string }>;
+  initialClientScope?: string;
+  selectedMonth?: string;
+  userRole?: string;
+  onSaved: (savedScope?: string) => void;
 }
 
 const DEFAULT_BONUS_CONFIG: BonusConfig = {
@@ -60,6 +64,10 @@ export function ComponentConfigModal({
   onOpenChange,
   componentDef,
   allComponents = [],
+  clients = [],
+  initialClientScope = 'all',
+  selectedMonth,
+  userRole,
   onSaved,
 }: ComponentConfigModalProps) {
   const [inputMethod, setInputMethod] = useState<ComponentInputMethod>('fixed_master');
@@ -68,20 +76,30 @@ export function ComponentConfigModal({
   const [formulaName, setFormulaName] = useState<string>('');
   const [formulaText, setFormulaText] = useState<string>('');
   const [bonusConfig, setBonusConfig] = useState<BonusConfig>(DEFAULT_BONUS_CONFIG);
-  const [roundingRule, setRoundingRule] = useState<'nearest' | 'up' | 'down' | 'none'>('nearest');
+  const [roundingRule, setRoundingRule] = useState<'nearest' | 'up' | 'down' | 'none' | '2dp'>('nearest');
   const [rateMultiplier, setRateMultiplier] = useState<number>(100);
   const [clientScope, setClientScope] = useState<string>('all');
   const [effectiveFrom, setEffectiveFrom] = useState<string>('2026-01-01');
   const [effectiveTo, setEffectiveTo] = useState<string>('');
+  const [isActivePolicy, setIsActivePolicy] = useState<boolean>(true);
   const [changeReason, setChangeReason] = useState<string>('');
   const [submitting, setSubmitting] = useState(false);
+  const [confirmActivateOpen, setConfirmActivateOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   // Dedicated state for simplified Statutory Bonus (8.33%) configuration
   const isStatutoryBonus = componentDef?.code === 'statutory_bonus';
+  const isAttendanceBonus = componentDef?.code === 'attendance_bonus';
   const [bonusEarnedBasic, setBonusEarnedBasic] = useState<boolean>(true);
   const [bonusEarnedDa, setBonusEarnedDa] = useState<boolean>(true);
   const [bonusPercentage, setBonusPercentage] = useState<number>(8.33);
+
+  // Dedicated state for simplified Attendance Bonus slab configuration
+  const [attTier1Days, setAttTier1Days] = useState<number>(27);
+  const [attTier1Amount, setAttTier1Amount] = useState<number>(750);
+  const [attTier2Days, setAttTier2Days] = useState<number>(26);
+  const [attTier2Amount, setAttTier2Amount] = useState<number>(500);
+  const [attTier3Amount, setAttTier3Amount] = useState<number>(0);
 
   const bonusFormulaSummary = useMemo(() => {
     const parts: string[] = [];
@@ -96,11 +114,13 @@ export function ComponentConfigModal({
       setInputMethod(componentDef.inputMethod);
       setIsOverridable(componentDef.isOverridable);
       setDescription(componentDef.description || '');
-      setClientScope(componentDef.clientScope || 'all');
+      setClientScope(initialClientScope || componentDef.clientScope || 'all');
       setEffectiveFrom(componentDef.effectiveFrom || '2026-01-01');
       setEffectiveTo(componentDef.effectiveTo || '');
+      setIsActivePolicy(componentDef.isActive !== false);
       setError(null);
       setChangeReason('');
+      setConfirmActivateOpen(false);
 
       // Initialize formula configuration
       const existingDef = componentDef.formulaDefinition;
@@ -142,6 +162,12 @@ export function ComponentConfigModal({
           ? 'ROUND((actual_da / scheduled_working_days) * payable_days, 0)'
           : componentDef.code === 'el_wages'
           ? 'ROUND((actual_el_wages / scheduled_working_days) * payable_days, 0)'
+          : componentDef.code === 'hra'
+          ? 'ROUND((actual_hra / scheduled_working_days) * payable_days, 0)'
+          : componentDef.code === 'other_allowance'
+          ? 'ROUND((actual_other_allowance / scheduled_working_days) * payable_days, 0)'
+          : componentDef.code === 'conveyance'
+          ? 'ROUND((actual_conveyance / 30) * payable_days, 0)'
           : 'actual_basic + actual_da');
 
       setFormulaText(defaultExpression);
@@ -170,89 +196,41 @@ export function ComponentConfigModal({
         setBonusEarnedDa(true);
       }
 
-      setRoundingRule(existingDef?.roundingRule || 'nearest');
+      setRoundingRule((existingDef?.bonusConfig?.roundingRule || existingDef?.roundingRule || 'nearest') as any);
       setRateMultiplier(existingDef?.rateMultiplier || 100);
+
+      if (componentDef.code === 'attendance_bonus') {
+        const srcExpr = componentDef.formulaText || '';
+        const slabMatch = srcExpr.match(
+          /IF\(\s*payable_days\s*>=\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*IF\(\s*payable_days\s*(?:==|>=)\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\)\s*\)/i
+        );
+        if (slabMatch) {
+          setAttTier1Days(Number(slabMatch[1]));
+          setAttTier1Amount(Number(slabMatch[2]));
+          setAttTier2Days(Number(slabMatch[3]));
+          setAttTier2Amount(Number(slabMatch[4]));
+          setAttTier3Amount(Number(slabMatch[5]));
+        } else {
+          setAttTier1Days(27);
+          setAttTier1Amount(750);
+          setAttTier2Days(26);
+          setAttTier2Amount(500);
+          setAttTier3Amount(0);
+        }
+      }
     }
-  }, [componentDef, open]);
+  }, [componentDef, open, initialClientScope]);
 
   if (!componentDef) return null;
 
-  const isFormulaBased = inputMethod === 'formula';
+  const isFormulaBased =
+    inputMethod === 'formula' ||
+    (componentDef.code === 'attendance_bonus' && inputMethod === 'attendance');
 
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitConfiguration = async (saveMode: 'draft' | 'activate') => {
     try {
       setSubmitting(true);
       setError(null);
-
-      // Dedicated One-Time Save for simplified Statutory Bonus (8.33%)
-      if (isStatutoryBonus) {
-        let wageBaseVal: 'earned_basic_da' | 'earned_basic' | 'custom' = 'earned_basic_da';
-        let customFormula: string | undefined = undefined;
-
-        if (bonusEarnedBasic && bonusEarnedDa) {
-          wageBaseVal = 'earned_basic_da';
-        } else if (bonusEarnedBasic) {
-          wageBaseVal = 'earned_basic';
-        } else if (bonusEarnedDa) {
-          wageBaseVal = 'custom';
-          customFormula = 'earned_da';
-        }
-
-        const updatedBonusConfig: BonusConfig = {
-          percentageRate: Number(bonusPercentage) || 8.33,
-          wageBase: wageBaseVal,
-          customWageBaseFormula: customFormula,
-          eligibilityConditions: bonusConfig.eligibilityConditions || [
-            { id: 'cond_1', field: 'payable_days', operator: '>=', value: 1 },
-          ],
-          wageCeilingPaise: bonusConfig.wageCeilingPaise || null,
-          roundingRule: roundingRule,
-          allowOverride: isOverridable,
-        };
-
-        const canonicalFormula = 'ROUND(wage_base * (percentage_rate / 100), 0)';
-        const validation = validateFormula(canonicalFormula, 'statutory_bonus');
-
-        const bonusPayload = {
-          formulaName: 'Statutory Bonus (8.33%)',
-          formulaText: canonicalFormula,
-          description: description.trim() || 'Statutory Bonus (8.33%) calculated monthly on Earned Basic + DA',
-          variables: validation.variables || ['wage_base', 'percentage_rate'],
-          bonusConfig: updatedBonusConfig,
-          roundingRule,
-          rateMultiplier: 100,
-          clientScope,
-          effectiveFrom,
-          effectiveTo: effectiveTo.trim() || undefined,
-        };
-
-        const res = await fetch('/api/v1/salary/components', {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            code: 'statutory_bonus',
-            inputMethod: 'formula',
-            isOverridable,
-            description: description.trim() || undefined,
-            formulaText: canonicalFormula,
-            formulaDefinition: bonusPayload,
-            clientScope,
-            effectiveFrom,
-            effectiveTo: effectiveTo.trim() || undefined,
-            changeReason: changeReason.trim() || 'Statutory Bonus formula configuration updated',
-          }),
-        });
-
-        const json = await res.json();
-        if (!res.ok || !json.ok) {
-          throw new Error(json.error || 'Failed to update component configuration');
-        }
-
-        onSaved();
-        onOpenChange(false);
-        return;
-      }
 
       let formulaPayload: any = undefined;
 
@@ -272,7 +250,10 @@ export function ComponentConfigModal({
           formulaText: formulaText.trim(),
           description: description.trim(),
           variables: validation.variables,
-          bonusConfig: componentDef.code === 'statutory_bonus' ? bonusConfig : undefined,
+          bonusConfig:
+            componentDef.code === 'statutory_bonus'
+              ? { ...bonusConfig, roundingRule }
+              : undefined,
           roundingRule,
           rateMultiplier,
           clientScope,
@@ -286,7 +267,7 @@ export function ComponentConfigModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           code: componentDef.code,
-          inputMethod,
+          inputMethod: isFormulaBased ? 'formula' : inputMethod,
           isOverridable,
           description: description.trim() || undefined,
           formulaText: isFormulaBased ? formulaText.trim() : undefined,
@@ -295,6 +276,8 @@ export function ComponentConfigModal({
           effectiveFrom,
           effectiveTo: effectiveTo.trim() || undefined,
           changeReason: changeReason.trim() || undefined,
+          saveMode,
+          isActive: isActivePolicy,
         }),
       });
 
@@ -303,7 +286,7 @@ export function ComponentConfigModal({
         throw new Error(json.error || 'Failed to update component configuration');
       }
 
-      onSaved();
+      onSaved(clientScope);
       onOpenChange(false);
     } catch (err: any) {
       setError(err?.message || 'Error updating component');
@@ -316,14 +299,12 @@ export function ComponentConfigModal({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         className={`transition-all duration-200 ${
-          isStatutoryBonus
-            ? 'max-w-xl max-h-[92vh] overflow-y-auto'
-            : isFormulaBased
-            ? 'max-w-3xl max-h-[92vh] overflow-y-auto'
-            : 'max-w-md'
-        } p-6 rounded-2xl bg-white border border-slate-200 shadow-xl`}
+          isFormulaBased
+            ? 'max-w-5xl w-[95vw] max-h-[92vh]'
+            : 'max-w-2xl w-[95vw] max-h-[92vh]'
+        } flex flex-col p-0 overflow-hidden rounded-2xl bg-white border border-slate-200 shadow-xl`}
       >
-        <DialogHeader className="border-b pb-3 border-slate-100">
+        <DialogHeader className="border-b px-6 py-4 border-slate-100 shrink-0">
           <DialogTitle className="text-base font-bold flex items-center justify-between" style={{ color: '#14263F' }}>
             <div className="flex items-center gap-2">
               <div className="p-1.5 rounded-lg bg-[#14263F]/10 text-[#14263F]">
@@ -344,14 +325,186 @@ export function ComponentConfigModal({
         </DialogHeader>
 
         {error && (
-          <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2 mt-2">
+          <div className="mx-6 p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center gap-2 mt-2 shrink-0">
             <AlertCircle className="h-4 w-4 shrink-0 text-rose-600" />
             <span className="font-medium">{error}</span>
           </div>
         )}
 
-        <form onSubmit={handleSave} className="space-y-4 text-xs mt-1">
-          {isStatutoryBonus ? (
+        <form onSubmit={(e) => { e.preventDefault(); setConfirmActivateOpen(true); }} className="flex-1 min-h-0 flex flex-col text-xs">
+          <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4">
+          {false && isAttendanceBonus ? (
+            /* SIMPLIFIED ATTENDANCE BONUS SLAB CONFIGURATION SCREEN */
+            <div className="space-y-4">
+              {/* 1. Company Scope & Effective Period */}
+              <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2.5">
+                <div className="font-semibold text-xs text-[#14263F]">
+                  Company &amp; Effective Period
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <Label className="text-[10px] text-slate-600 font-medium block mb-1">Company Scope</Label>
+                    <Select value={clientScope} onValueChange={setClientScope}>
+                      <SelectTrigger className="h-8 text-xs bg-white border-slate-200">
+                        <SelectValue placeholder="Global Default (All Companies)" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="all">Global Default (All Companies)</SelectItem>
+                        {clients.map((c) => (
+                          <SelectItem key={c.id} value={c.id}>
+                            {c.clientCode ? `${c.clientCode} — ${c.name}` : c.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div>
+                    <Label className="text-[10px] text-slate-600 font-medium block mb-1">Effective From</Label>
+                    <Input
+                      type="date"
+                      className="h-8 text-xs bg-white border-slate-200"
+                      value={effectiveFrom}
+                      onChange={(e) => setEffectiveFrom(e.target.value)}
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-[10px] text-slate-600 font-medium block mb-1">Effective To (Optional)</Label>
+                    <Input
+                      type="date"
+                      className="h-8 text-xs bg-white border-slate-200"
+                      value={effectiveTo}
+                      onChange={(e) => setEffectiveTo(e.target.value)}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* 2. Editable Attendance Bonus Slab Table */}
+              <div className="border rounded-xl overflow-hidden border-slate-200 bg-white">
+                <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                  <span className="font-bold text-xs text-[#14263F]">Attendance Bonus Slab Configuration</span>
+                  <span className="text-[10px] text-slate-500">Based on Payable Days</span>
+                </div>
+                <table className="w-full text-xs">
+                  <thead className="bg-slate-50/60 border-b border-slate-200 text-slate-600">
+                    <tr>
+                      <th className="py-2 px-3.5 text-left font-semibold">Payable Days</th>
+                      <th className="py-2 px-3.5 text-right font-semibold">Bonus Amount (₹)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    <tr>
+                      <td className="py-2.5 px-3.5">
+                        <div className="flex items-center gap-2">
+                          <Input
+                            type="number"
+                            min={2}
+                            max={31}
+                            step={0.5}
+                            aria-label="Tier 1 Minimum Payable Days"
+                            className="h-8 w-20 text-xs font-mono font-bold text-center"
+                            value={attTier1Days}
+                            onChange={(e) => setAttTier1Days(Number(e.target.value) || 0)}
+                          />
+                          <span className="text-slate-700 font-medium">or above</span>
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3.5 text-right">
+                        <div className="inline-flex items-center gap-1">
+                          <span className="text-slate-400 font-bold">₹</span>
+                          <Input
+                            type="number"
+                            min={0}
+                            step={1}
+                            aria-label="Tier 1 Bonus Amount"
+                            className="h-8 w-28 text-xs font-mono font-bold text-right"
+                            value={attTier1Amount}
+                            onChange={(e) => setAttTier1Amount(Number(e.target.value) || 0)}
+                          />
+                        </div>
+                      </td>
+                    </tr>
+                    <tr>
+                      <td className="py-2.5 px-3.5">
+                        <div className="flex items-center gap-2">
+                          <Input
+                            type="number"
+                            min={1}
+                            max={30}
+                            step={0.5}
+                            aria-label="Tier 2 Payable Days"
+                            className="h-8 w-20 text-xs font-mono font-bold text-center"
+                            value={attTier2Days}
+                            onChange={(e) => setAttTier2Days(Number(e.target.value) || 0)}
+                          />
+                          <span className="text-slate-500 text-[11px]">
+                            {attTier1Days - attTier2Days > 1 ? `to ${attTier1Days - 1}` : 'days'}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="py-2.5 px-3.5 text-right">
+                        <div className="inline-flex items-center gap-1">
+                          <span className="text-slate-400 font-bold">₹</span>
+                          <Input
+                            type="number"
+                            min={0}
+                            step={1}
+                            aria-label="Tier 2 Bonus Amount"
+                            className="h-8 w-28 text-xs font-mono font-bold text-right"
+                            value={attTier2Amount}
+                            onChange={(e) => setAttTier2Amount(Number(e.target.value) || 0)}
+                          />
+                        </div>
+                      </td>
+                    </tr>
+                    <tr className="bg-slate-50/40">
+                      <td className="py-2.5 px-3.5 text-slate-600 font-medium">
+                        <span className="font-mono font-bold text-slate-800">{Math.max(0, attTier2Days - 1)}</span> or below
+                      </td>
+                      <td className="py-2.5 px-3.5 text-right">
+                        <div className="inline-flex items-center gap-1">
+                          <span className="text-slate-400 font-bold">₹</span>
+                          <Input
+                            type="number"
+                            min={0}
+                            step={1}
+                            aria-label="Tier 3 Bonus Amount"
+                            className="h-8 w-28 text-xs font-mono font-bold text-right"
+                            value={attTier3Amount}
+                            onChange={(e) => setAttTier3Amount(Number(e.target.value) || 0)}
+                          />
+                        </div>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              {/* 3. Allow Monthly Override & Change Reason */}
+              <div className="flex items-center justify-between p-3 rounded-xl border border-slate-200 bg-white">
+                <div className="space-y-0.5">
+                  <Label className="text-xs font-semibold text-slate-800 block">
+                    Allow Monthly Override in Tab D
+                  </Label>
+                  <span className="text-[10px] text-slate-400 block">
+                    Authorized operators can still manually override an individual employee&apos;s bonus if needed.
+                  </span>
+                </div>
+                <Switch checked={isOverridable} onCheckedChange={setIsOverridable} />
+              </div>
+
+              <div className="space-y-1">
+                <Label className="text-[11px] font-medium text-slate-700">Change Reason</Label>
+                <Input
+                  type="text"
+                  placeholder="e.g. Updated company attendance bonus slab"
+                  className="h-8 text-xs border-slate-200"
+                  value={changeReason}
+                  onChange={(e) => setChangeReason(e.target.value)}
+                />
+              </div>
+            </div>
+          ) : false && isStatutoryBonus ? (
             /* SIMPLIFIED STATUTORY BONUS (8.33%) CONFIGURATION SCREEN */
             <div className="space-y-4">
               {/* 1. Dynamic Formula Summary Box */}
@@ -590,10 +743,15 @@ export function ComponentConfigModal({
                       </Label>
                       <Select value={clientScope} onValueChange={setClientScope}>
                         <SelectTrigger className="h-7 text-[11px] bg-white border-slate-200">
-                          <SelectValue placeholder="All Clients" />
+                          <SelectValue placeholder="Global Default (All Companies)" />
                         </SelectTrigger>
                         <SelectContent>
-                          <SelectItem value="all">All Clients (Universal)</SelectItem>
+                          <SelectItem value="all">Global Default (All Companies)</SelectItem>
+                          {clients.map((c) => (
+                            <SelectItem key={c.id} value={c.id}>
+                              {c.clientCode ? `${c.clientCode} — ${c.name}` : c.name}
+                            </SelectItem>
+                          ))}
                         </SelectContent>
                       </Select>
                     </div>
@@ -746,6 +904,23 @@ export function ComponentConfigModal({
                 </p>
               </div>
 
+              {!isFormulaBased && (
+                <div className="p-3 rounded-xl border border-amber-200 bg-amber-50/50 flex items-center justify-between gap-3">
+                  <span className="text-[11px] text-amber-950 font-medium">
+                    Currently using manual/master input. Switch to Formula Based to open the Universal Visual Formula Builder.
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 px-2.5 text-[11px] font-semibold border-amber-300 bg-white text-amber-900 hover:bg-amber-100 shrink-0"
+                    onClick={() => setInputMethod('formula')}
+                  >
+                    Open Formula Builder
+                  </Button>
+                </div>
+              )}
+
               {/* Scope and Validity Period for Automatic Monthly Execution */}
               {isFormulaBased && (
                 <div className="p-3 rounded-xl border border-indigo-100 bg-indigo-50/40 space-y-2">
@@ -763,10 +938,15 @@ export function ComponentConfigModal({
                       <Label className="text-[10px] text-slate-600 font-medium block mb-1">Client Scope</Label>
                       <Select value={clientScope} onValueChange={setClientScope}>
                         <SelectTrigger className="h-7 text-[11px] bg-white border-slate-200">
-                          <SelectValue placeholder="All Clients" />
+                          <SelectValue placeholder="Global Default (All Companies)" />
                         </SelectTrigger>
                         <SelectContent>
-                          <SelectItem value="all">All Clients (Universal)</SelectItem>
+                          <SelectItem value="all">Global Default (All Companies)</SelectItem>
+                          {clients.map((c) => (
+                            <SelectItem key={c.id} value={c.id}>
+                              {c.clientCode ? `${c.clientCode} — ${c.name}` : c.name}
+                            </SelectItem>
+                          ))}
                         </SelectContent>
                       </Select>
                     </div>
@@ -811,23 +991,46 @@ export function ComponentConfigModal({
                   allComponents={allComponents}
                   changeReason={changeReason}
                   setChangeReason={setChangeReason}
+                  clientScope={clientScope}
+                  selectedMonth={selectedMonth}
+                  userRole={userRole}
+                  onRollbackSaved={() => {
+                    onSaved();
+                    onOpenChange(false);
+                  }}
                 />
               )}
 
-              {/* Overridable Toggle */}
-              <div className="flex items-center justify-between p-3 rounded-xl border border-slate-200 bg-white shadow-2xs">
-                <div className="space-y-0.5">
-                  <Label className="text-xs font-semibold text-slate-800 block">
-                    Allow Monthly Override in Tab D
-                  </Label>
-                  <span className="text-[10px] text-slate-400 block">
-                    When enabled, authorized operators can manually override this calculated/fixed amount per employee.
-                  </span>
+              {/* Overridable & Active Policy Toggles */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="flex items-center justify-between p-3 rounded-xl border border-slate-200 bg-white shadow-2xs">
+                  <div className="space-y-0.5 pr-2">
+                    <Label className="text-xs font-semibold text-slate-800 block">
+                      Allow Monthly Override in Tab D
+                    </Label>
+                    <span className="text-[10px] text-slate-400 block">
+                      Authorized operators can override per employee.
+                    </span>
+                  </div>
+                  <Switch
+                    checked={isOverridable}
+                    onCheckedChange={setIsOverridable}
+                  />
                 </div>
-                <Switch
-                  checked={isOverridable}
-                  onCheckedChange={setIsOverridable}
-                />
+                <div className="flex items-center justify-between p-3 rounded-xl border border-slate-200 bg-white shadow-2xs">
+                  <div className="space-y-0.5 pr-2">
+                    <Label className="text-xs font-semibold text-slate-800 block">
+                      Policy Status ({isActivePolicy ? 'Active' : 'Inactive'})
+                    </Label>
+                    <span className="text-[10px] text-slate-400 block">
+                      Inactive policies do not execute in payroll.
+                    </span>
+                  </div>
+                  <Switch
+                    checked={isActivePolicy}
+                    onCheckedChange={setIsActivePolicy}
+                  />
+                </div>
               </div>
 
               {/* Description */}
@@ -846,7 +1049,44 @@ export function ComponentConfigModal({
             </>
           )}
 
-          <DialogFooter className="pt-3 gap-2 border-t border-slate-100">
+          </div>
+
+          {confirmActivateOpen && (
+            <div className="mx-6 mb-2 p-3 rounded-xl border border-amber-300 bg-amber-50 text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-2 shrink-0">
+              <div className="text-xs">
+                <strong>Confirm Activation:</strong> Activate this formula for{' '}
+                <strong>
+                  {clientScope === 'all'
+                    ? 'Global Default (All Companies)'
+                    : clients.find((c) => c.id === clientScope)?.name || clientScope}
+                </strong>{' '}
+                effective <strong>{effectiveFrom}</strong>?
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs bg-white"
+                  onClick={() => setConfirmActivateOpen(false)}
+                  disabled={submitting}
+                >
+                  Back
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  className="h-7 text-xs bg-emerald-700 hover:bg-emerald-800 text-white"
+                  onClick={() => submitConfiguration('activate')}
+                  disabled={submitting}
+                >
+                  {submitting ? 'Activating...' : 'Confirm Activation'}
+                </Button>
+              </div>
+            </div>
+          )}
+
+          <DialogFooter className="sticky bottom-0 bg-white px-6 py-3 gap-2 border-t border-slate-200 shrink-0">
             <Button
               type="button"
               variant="outline"
@@ -857,17 +1097,23 @@ export function ComponentConfigModal({
               Cancel
             </Button>
             <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={submitting || (userRole !== undefined && userRole !== 'superAdmin')}
+              onClick={() => submitConfiguration('draft')}
+              className="h-8 text-xs font-semibold rounded-lg border-indigo-200 text-indigo-800 hover:bg-indigo-50"
+            >
+              Save Draft
+            </Button>
+            <Button
               type="submit"
               size="sm"
-              disabled={submitting}
+              disabled={submitting || (userRole !== undefined && userRole !== 'superAdmin')}
               className="h-8 text-xs font-semibold rounded-lg shadow-sm"
               style={{ background: '#14263F', color: '#FFFFFF' }}
             >
-              {submitting
-                ? 'Saving Configuration...'
-                : isStatutoryBonus
-                ? 'Save Statutory Bonus Configuration'
-                : 'Save Configuration'}
+              {submitting ? 'Saving Configuration...' : 'Activate Formula'}
             </Button>
           </DialogFooter>
         </form>

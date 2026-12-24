@@ -65,17 +65,21 @@ export async function GET(request: NextRequest) {
 export async function POST(request: NextRequest) {
   try {
     const user = await requireAuth(request);
-    requireRole(user, ['superAdmin', 'hrAdmin', 'operations']);
 
     const body = await request.json();
     const {
       month,
       clientId,
-      weeklyOffWeekdays = [0],
+      weeklyOffWeekdays,
       holidayDates = [],
       payrollSalaryDivisor,
+      manualScheduledWorkingDays,
+      preserveExistingCalendar = false,
+      manualOnly = false,
       notes,
     } = body;
+
+    requireRole(user, manualOnly ? ['superAdmin'] : ['superAdmin', 'hrAdmin', 'operations']);
 
     if (!/^\d{4}-\d{2}$/.test(month || '')) {
       return NextResponse.json({ ok: false, error: 'month (YYYY-MM) is required' }, { status: 400 });
@@ -87,6 +91,21 @@ export async function POST(request: NextRequest) {
     if (parsedDivisor !== null && (!Number.isFinite(parsedDivisor) || parsedDivisor <= 0)) {
       return NextResponse.json(
         { ok: false, error: 'payrollSalaryDivisor must be a positive number' },
+        { status: 400 }
+      );
+    }
+    const [yStr, mStr] = month.split('-');
+    const daysInMonth = new Date(parseInt(yStr, 10), parseInt(mStr, 10), 0).getDate();
+    const parsedManualSchedWd =
+      manualScheduledWorkingDays === undefined || manualScheduledWorkingDays === null || manualScheduledWorkingDays === ''
+        ? null
+        : Number(manualScheduledWorkingDays);
+    if (
+      parsedManualSchedWd !== null &&
+      (!Number.isFinite(parsedManualSchedWd) || parsedManualSchedWd < 1 || parsedManualSchedWd > daysInMonth)
+    ) {
+      return NextResponse.json(
+        { ok: false, error: `manualScheduledWorkingDays must be between 1 and ${daysInMonth}` },
         { status: 400 }
       );
     }
@@ -103,13 +122,34 @@ export async function POST(request: NextRequest) {
     const db = getDatabaseClient();
     await initDatabase(db);
 
+    const existingCfg = preserveExistingCalendar
+      ? await getPersistedCalendarConfig(month, effectiveClientId, db)
+      : null;
+
+    let effectiveWeekdays: number[] = Array.isArray(weeklyOffWeekdays) && weeklyOffWeekdays.length > 0
+      ? weeklyOffWeekdays
+      : [0];
+    if (preserveExistingCalendar && existingCfg?.weekly_off_weekdays_json) {
+      try {
+        const parsed = JSON.parse(existingCfg.weekly_off_weekdays_json);
+        if (Array.isArray(parsed) && parsed.length > 0) effectiveWeekdays = parsed;
+      } catch {}
+    }
+
+    const effectiveDivisor =
+      preserveExistingCalendar && payrollSalaryDivisor === undefined
+        ? (existingCfg?.payroll_salary_divisor ?? null)
+        : parsedDivisor;
+
     const metrics = calculateMonthCalendarMetrics(month, {
-      policyType: 'weekday_pattern',
-      weeklyOffWeekdays,
+      policyType: existingCfg?.policy_type || 'weekday_pattern',
+      weeklyOffCount: preserveExistingCalendar && existingCfg ? existingCfg.weekly_off_days : undefined,
+      weeklyOffWeekdays: effectiveWeekdays,
       holidayDates: Array.isArray(holidayDates)
         ? holidayDates.map((h: any) => (typeof h === 'string' ? h : h.date))
         : [],
-      payrollSalaryDivisor: parsedDivisor,
+      payrollSalaryDivisor: effectiveDivisor,
+      manualScheduledWorkingDays: parsedManualSchedWd,
       clientId: effectiveClientId,
     });
 
@@ -117,10 +157,11 @@ export async function POST(request: NextRequest) {
       month,
       clientId: effectiveClientId,
       weeklyOffDays: metrics.weeklyOffDays,
-      policyType: 'weekday_pattern',
-      weeklyOffWeekdays,
-      payrollSalaryDivisor: parsedDivisor,
-      notes,
+      policyType: existingCfg?.policy_type || 'weekday_pattern',
+      weeklyOffWeekdays: effectiveWeekdays,
+      payrollSalaryDivisor: effectiveDivisor,
+      manualScheduledWorkingDays: parsedManualSchedWd,
+      notes: notes !== undefined ? notes : (existingCfg?.notes || undefined),
       userEmail: user.email,
       approvedBy: user.email,
     });

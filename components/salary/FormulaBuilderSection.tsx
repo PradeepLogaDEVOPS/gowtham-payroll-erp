@@ -43,7 +43,7 @@ import {
   formatToHumanReadableFormula,
 } from '@/lib/salary/formulaEngine';
 import { VisualFormulaBuilder } from './VisualFormulaBuilder';
-import { DEFAULT_SAMPLE_TEST_VALUES, getFriendlyLabel } from '@/lib/salary/visualFormulaHelper';
+import { DEFAULT_SAMPLE_TEST_VALUES, getFriendlyLabel, COMPONENT_GUIDANCE_TEMPLATES } from '@/lib/salary/visualFormulaHelper';
 import type { SalaryComponentDefinition } from '@/lib/types/domain';
 
 interface FormulaBuilderSectionProps {
@@ -55,13 +55,17 @@ interface FormulaBuilderSectionProps {
   setFormulaText: (val: string) => void;
   bonusConfig: BonusConfig;
   setBonusConfig: (val: BonusConfig) => void;
-  roundingRule: 'nearest' | 'up' | 'down' | 'none';
-  setRoundingRule: (val: 'nearest' | 'up' | 'down' | 'none') => void;
+  roundingRule: 'nearest' | 'up' | 'down' | 'none' | '2dp';
+  setRoundingRule: (val: 'nearest' | 'up' | 'down' | 'none' | '2dp') => void;
   rateMultiplier: number;
   setRateMultiplier: (val: number) => void;
   allComponents: SalaryComponentDefinition[];
   changeReason: string;
   setChangeReason: (val: string) => void;
+  clientScope?: string;
+  selectedMonth?: string;
+  userRole?: string;
+  onRollbackSaved?: () => void;
 }
 
 export function FormulaBuilderSection({
@@ -80,9 +84,31 @@ export function FormulaBuilderSection({
   allComponents,
   changeReason,
   setChangeReason,
+  clientScope = 'all',
+  selectedMonth,
+  userRole,
+  onRollbackSaved,
 }: FormulaBuilderSectionProps) {
-  // Mode selection: Visual Builder (default) vs Advanced Technical Expression
-  const [editorMode, setEditorMode] = useState<'visual' | 'advanced'>('visual');
+  // Mode selection: Visual Rule Builder (Mode A) vs Formula Templates (Mode B) vs Advanced Editor (Mode C)
+  const [editorMode, setEditorMode] = useState<'visual' | 'templates' | 'advanced'>('visual');
+  const [impactPreview, setImpactPreview] = useState<{
+    loading: boolean;
+    error?: string;
+    warnings?: string[];
+    employees?: Array<{
+      employeeId: string;
+      employeeCode: string;
+      employeeName: string;
+      payableDays: number;
+      existingResult: number;
+      proposedResult: number;
+      difference: number;
+    }>;
+    totalExisting?: number;
+    totalProposed?: number;
+    totalImpact?: number;
+  } | null>(null);
+  const [rollingBackId, setRollingBackId] = useState<string | null>(null);
 
   const [selectedCategory, setSelectedCategory] = useState<'all' | 'master' | 'earned' | 'attendance' | 'rates'>('all');
   const [testValues, setTestValues] = useState<Record<string, number>>(DEFAULT_SAMPLE_TEST_VALUES);
@@ -205,11 +231,12 @@ export function FormulaBuilderSection({
     }
   };
 
-  // Fetch Version History
+  // Fetch Version History (scoped to selected company or global)
   const fetchVersionHistory = async () => {
     try {
       setLoadingVersions(true);
-      const res = await fetch(`/api/v1/salary/components?versionsFor=${encodeURIComponent(componentCode)}`);
+      const scopeQuery = clientScope ? `&clientId=${encodeURIComponent(clientScope)}` : '';
+      const res = await fetch(`/api/v1/salary/components?versionsFor=${encodeURIComponent(componentCode)}${scopeQuery}`);
       const data = await res.json();
       if (data.ok && Array.isArray(data.versions)) {
         setFormulaVersions(data.versions);
@@ -218,6 +245,62 @@ export function FormulaBuilderSection({
       console.warn('Error fetching formula versions:', e);
     } finally {
       setLoadingVersions(false);
+    }
+  };
+
+  const handlePreviewImpact = async () => {
+    setImpactPreview({ loading: true });
+    try {
+      const res = await fetch('/api/v1/salary/components', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'preview_impact',
+          expression: formulaText,
+          targetComponentCode: componentCode,
+          clientId: clientScope,
+          month: selectedMonth,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        setImpactPreview({ loading: false, error: data?.error || 'Impact preview failed', warnings: data?.warnings });
+        return;
+      }
+      setImpactPreview({
+        loading: false,
+        warnings: data.warnings,
+        employees: data.employees || [],
+        totalExisting: data.totalExisting,
+        totalProposed: data.totalProposed,
+        totalImpact: data.totalImpact,
+      });
+    } catch (err: any) {
+      setImpactPreview({ loading: false, error: err?.message || 'Error running impact preview' });
+    }
+  };
+
+  const handleRollbackVersion = async (versionId: string, versionNum: number) => {
+    setRollingBackId(versionId);
+    try {
+      const res = await fetch('/api/v1/salary/components', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'rollback',
+          code: componentCode,
+          targetVersionId: versionId,
+          clientScope,
+          changeReason: changeReason.trim() || `Rollback to formula version v${versionNum}`,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        await fetchVersionHistory();
+        if (onRollbackSaved) onRollbackSaved();
+      }
+    } finally {
+      setRollingBackId(null);
     }
   };
 
@@ -247,8 +330,10 @@ export function FormulaBuilderSection({
             </h4>
             <span className="text-[10px] text-slate-500">
               {editorMode === 'visual'
-                ? 'Create payroll formulas visually without typing code'
-                : 'Advanced developer mode with raw formula expression'}
+                ? 'Simple Mode — Configure formulas with dropdowns, without typing code'
+                : editorMode === 'templates'
+                ? 'Templates — Pick a ready-made payroll formula template'
+                : 'Advanced Mode — Super Admin formula expression editor'}
             </span>
           </div>
         </div>
@@ -267,20 +352,34 @@ export function FormulaBuilderSection({
               }`}
             >
               <Wand2 className="h-3 w-3 text-[#C5A46D]" />
-              Visual Builder
+              Simple Mode
             </button>
             <button
               type="button"
-              onClick={() => setEditorMode('advanced')}
+              onClick={() => setEditorMode('templates')}
               className={`px-2 py-1 text-[11px] font-semibold rounded-md transition-all flex items-center gap-1 ${
-                editorMode === 'advanced'
+                editorMode === 'templates'
                   ? 'bg-[#14263F] text-white shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              <Code2 className="h-3 w-3" />
-              Advanced Mode
+              <Layers className="h-3 w-3 text-[#C5A46D]" />
+              Templates
             </button>
+            {userRole === 'superAdmin' && (
+              <button
+                type="button"
+                onClick={() => setEditorMode('advanced')}
+                className={`px-2 py-1 text-[11px] font-semibold rounded-md transition-all flex items-center gap-1 ${
+                  editorMode === 'advanced'
+                    ? 'bg-[#14263F] text-white shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Code2 className="h-3 w-3" />
+                Advanced Mode
+              </button>
+            )}
           </div>
 
           {/* Version History Toggle */}
@@ -334,9 +433,22 @@ export function FormulaBuilderSection({
                       {v.changeReason || 'No change reason provided'}
                     </div>
                   </div>
-                  <div className="text-right shrink-0 text-[10px] text-slate-400">
-                    <div>{v.createdBy || 'system'}</div>
+                  <div className="text-right shrink-0 text-[10px] text-slate-400 flex flex-col items-end gap-1">
+                    <div>{v.createdBy || 'system'} • {v.clientScope === 'all' ? 'Global' : 'Company'}</div>
                     <div className="font-mono text-[9px]">{new Date(v.createdAt).toLocaleDateString()}</div>
+                    {(!userRole || userRole === 'superAdmin') && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={rollingBackId === v.id}
+                        onClick={() => handleRollbackVersion(v.id, v.version)}
+                        className="h-5 px-1.5 text-[9px]"
+                      >
+                        <RotateCcw className="h-2.5 w-2.5 mr-1" />
+                        {rollingBackId === v.id ? 'Restoring...' : 'Rollback'}
+                      </Button>
+                    )}
                   </div>
                 </div>
               ))}
@@ -369,10 +481,67 @@ export function FormulaBuilderSection({
           roundingRule={roundingRule}
           onRoundingRuleChange={setRoundingRule}
           allComponents={allComponents}
+          simpleMode={true}
         />
+      ) : editorMode === 'templates' ? (
+        <div className="space-y-3 p-4 rounded-xl border border-slate-200 bg-slate-50/70">
+          <div className="flex items-center justify-between border-b pb-2 border-slate-200">
+            <div>
+              <h5 className="text-xs font-bold text-[#14263F] flex items-center gap-1.5">
+                <Layers className="h-4 w-4 text-indigo-600" />
+                Ready-Made Formula Templates
+              </h5>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Pick a template to load it into Simple Mode for previewing or editing. Existing active formulas remain unchanged until you click Activate Formula.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            {Object.values(COMPONENT_GUIDANCE_TEMPLATES).map((tpl) => {
+              const isCurrent = tpl.code === componentCode.toLowerCase();
+              return (
+                <div
+                  key={tpl.code}
+                  className={`p-3 rounded-xl border bg-white flex flex-col justify-between gap-2 ${
+                    isCurrent ? 'border-indigo-400 ring-1 ring-indigo-200' : 'border-slate-200'
+                  }`}
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-800">{tpl.title}</span>
+                      {isCurrent && (
+                        <Badge className="bg-indigo-50 text-indigo-700 border-indigo-200 text-[9px]">
+                          Recommended
+                        </Badge>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-600 mt-1">{tpl.plainEnglishSummary}</p>
+                  </div>
+                  <div className="flex justify-end pt-1">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant={isCurrent ? 'default' : 'outline'}
+                      className={`h-7 text-[11px] ${isCurrent ? 'bg-[#14263F] text-white' : ''}`}
+                      onClick={() => {
+                        setFormulaName(tpl.title);
+                        setFormulaText(tpl.recommendedExpression);
+                        setRoundingRule(tpl.roundingRule);
+                        setEditorMode('visual');
+                      }}
+                    >
+                      Use in Simple Mode
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
       ) : (
         /* ══════════════════════════════════════════════════════════════
-            SECONDARY INTERFACE: ADVANCED TECHNICAL EXPRESSION
+            SECONDARY INTERFACE: ADVANCED TECHNICAL EXPRESSION (SUPER ADMIN)
         ══════════════════════════════════════════════════════════════ */
         <div className="space-y-3.5 p-3.5 rounded-xl border border-slate-200 bg-slate-50/50">
           <div className="flex items-center justify-between text-xs border-b pb-2 border-slate-200">
@@ -661,6 +830,123 @@ export function FormulaBuilderSection({
                   .join(', ')}
               </div>
             )}
+          </div>
+        )}
+      </div>
+
+      {/* ── Mode B: Formula Templates Library ────────────────────── */}
+      {editorMode === 'templates' && (
+        <div className="p-3.5 rounded-xl border border-indigo-200 bg-indigo-50/40 space-y-2.5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-[#14263F]">Ready-Made Formula Templates (Draft Only Until Saved)</span>
+            <Badge variant="outline" className="text-[10px] bg-white">Select to Populate</Badge>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {[
+              { code: 'basic', name: 'Earned Basic (Prorated)', expr: 'IF(payroll_salary_divisor > 0, ROUND((actual_basic / payroll_salary_divisor) * payable_days, 0), 0)' },
+              { code: 'da', name: 'Earned DA (Prorated)', expr: 'IF(payroll_salary_divisor > 0, ROUND((actual_da / payroll_salary_divisor) * payable_days, 0), 0)' },
+              { code: 'el_wages', name: 'Earned EL Wages', expr: 'IF(scheduled_working_days > 0, ROUND((actual_el_wages / scheduled_working_days) * payable_days, 0), 0)' },
+              { code: 'other_allowance', name: 'Earned Other Allowance', expr: 'IF(scheduled_working_days > 0, ROUND((actual_other_allowance / scheduled_working_days) * payable_days, 0), 0)' },
+              { code: 'attendance_bonus', name: 'Attendance Bonus (26/25 Days)', expr: 'IF(payable_days >= 26, 750, IF(payable_days == 25, 500, 0))' },
+              { code: 'incentive', name: 'Incentive Earnings', expr: 'ROUND(incentive_rate_per_hour * incentive_hours, 0)' },
+              { code: 'ot_earning', name: 'OT Earnings (2x Hourly)', expr: 'IF(scheduled_working_days > 0, ROUND(((actual_basic + actual_da) / scheduled_working_days / 8) * 2 * ot_hours, 0), 0)' },
+              { code: 'statutory_bonus', name: 'Statutory Bonus (8.33%)', expr: 'ROUND((earned_basic + earned_da) * 0.0833, 0)' },
+            ].map((tpl) => (
+              <button
+                key={tpl.code}
+                type="button"
+                onClick={() => {
+                  setFormulaName(tpl.name);
+                  setFormulaText(tpl.expr);
+                  setEditorMode('visual');
+                }}
+                className={`text-left p-2.5 rounded-lg border bg-white hover:border-[#14263F] transition-all ${
+                  tpl.code === componentCode ? 'border-indigo-400 ring-1 ring-indigo-200' : 'border-slate-200'
+                }`}
+              >
+                <div className="font-semibold text-[11px] text-[#14263F] flex items-center justify-between">
+                  <span>{tpl.name}</span>
+                  {tpl.code === componentCode && (
+                    <Badge className="text-[9px] bg-indigo-100 text-indigo-800 border-0">Recommended</Badge>
+                  )}
+                </div>
+                <div className="font-mono text-[10px] text-slate-500 truncate mt-1" title={tpl.expr}>{tpl.expr}</div>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* ── Change Reason & Read-Only Impact Preview ──────────────── */}
+      <div className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <div className="text-xs font-bold text-[#14263F]">Old vs Proposed Impact Preview (Read-Only)</div>
+            <div className="text-[10px] text-slate-500">Compares current active formula against proposed formula on up to 10 employees without modifying DB.</div>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={impactPreview?.loading || !validation.isValid}
+            onClick={handlePreviewImpact}
+            className="h-7 text-[11px] bg-white border-indigo-200 text-indigo-900 hover:bg-indigo-50"
+          >
+            <Play className="h-3 w-3 mr-1" />
+            {impactPreview?.loading ? 'Simulating...' : 'Preview Impact'}
+          </Button>
+        </div>
+
+        {validation.warnings && validation.warnings.length > 0 && (
+          <div className="p-2 rounded-lg bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
+            {validation.warnings.map((w, i) => (
+              <div key={i}>⚠ {w}</div>
+            ))}
+          </div>
+        )}
+
+        {impactPreview?.error && (
+          <div className="p-2 rounded-lg bg-rose-50 border border-rose-200 text-[11px] text-rose-800">
+            {impactPreview.error}
+          </div>
+        )}
+
+        {impactPreview?.employees && impactPreview.employees.length > 0 && (
+          <div className="border rounded-lg overflow-hidden bg-white border-slate-200">
+            <table className="w-full text-[11px]">
+              <thead className="bg-slate-50 border-b text-slate-600">
+                <tr>
+                  <th className="py-1.5 px-2 text-left">Emp Code</th>
+                  <th className="py-1.5 px-2 text-left">Employee Name</th>
+                  <th className="py-1.5 px-2 text-right">Pay Days</th>
+                  <th className="py-1.5 px-2 text-right">Old (₹)</th>
+                  <th className="py-1.5 px-2 text-right">Proposed (₹)</th>
+                  <th className="py-1.5 px-2 text-right">Diff (₹)</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {impactPreview.employees.map((emp) => (
+                  <tr key={emp.employeeId}>
+                    <td className="py-1 px-2 font-mono">{emp.employeeCode}</td>
+                    <td className="py-1 px-2">{emp.employeeName}</td>
+                    <td className="py-1 px-2 text-right font-mono">{emp.payableDays}</td>
+                    <td className="py-1 px-2 text-right font-mono">{emp.existingResult}</td>
+                    <td className="py-1 px-2 text-right font-mono font-semibold">{emp.proposedResult}</td>
+                    <td className={`py-1 px-2 text-right font-mono font-bold ${emp.difference > 0 ? 'text-emerald-700' : emp.difference < 0 ? 'text-rose-700' : 'text-slate-400'}`}>
+                      {emp.difference > 0 ? `+${emp.difference}` : emp.difference}
+                    </td>
+                  </tr>
+                ))}
+                <tr className="bg-slate-50 font-bold border-t">
+                  <td colSpan={3} className="py-1.5 px-2 text-right">Total Impact ({impactPreview.employees.length} employees):</td>
+                  <td className="py-1.5 px-2 text-right font-mono">₹{impactPreview.totalExisting}</td>
+                  <td className="py-1.5 px-2 text-right font-mono">₹{impactPreview.totalProposed}</td>
+                  <td className="py-1.5 px-2 text-right font-mono">
+                    {(impactPreview.totalImpact ?? 0) > 0 ? `+₹${impactPreview.totalImpact}` : `₹${impactPreview.totalImpact ?? 0}`}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
           </div>
         )}
       </div>

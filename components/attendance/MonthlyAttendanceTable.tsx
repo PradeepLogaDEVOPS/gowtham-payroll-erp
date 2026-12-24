@@ -30,7 +30,7 @@ import {
 import dynamic from 'next/dynamic';
 import type { MonthlyEmployeeAttendance, AttendanceCode, Employee } from '@/lib/types/domain';
 import { ATTENDANCE_STATUSES, getDaysInMonth, getEmployeeMonthEligibility } from '@/lib/attendance/calculations';
-import { calculateMonthCalendarMetrics } from '@/lib/attendance/workCalendarHelper';
+import { calculateMonthCalendarMetrics, type MonthCalendarMetrics } from '@/lib/attendance/workCalendarHelper';
 import type { SelectedCellDetail } from './DailyAttendanceCellModal';
 
 const DailyAttendanceCellModal = dynamic(
@@ -49,6 +49,7 @@ interface MonthlyAttendanceTableProps {
   selectedClientId: string;
   year: number;
   month: number;
+  userRole?: string;
   onYearChange?: (year: number) => void;
   onMonthChange?: (month: number) => void;
   onExportMonthly: () => void;
@@ -67,6 +68,7 @@ export function MonthlyAttendanceTable({
   selectedClientId,
   year,
   month,
+  userRole,
   onYearChange,
   onMonthChange,
   onExportMonthly,
@@ -90,7 +92,107 @@ export function MonthlyAttendanceTable({
 
   // Dynamic Monthly Calendar Metrics (Calendar Days, Scheduled Weekly Offs, Scheduled Working Days)
   const monthStr = useMemo(() => `${year}-${String(month).padStart(2, '0')}`, [year, month]);
-  const calendarMetrics = useMemo(() => calculateMonthCalendarMetrics(monthStr, [0]), [monthStr]);
+  const fallbackCalendarMetrics = useMemo(() => calculateMonthCalendarMetrics(monthStr, [0]), [monthStr]);
+  const [persistedCalendarMetrics, setPersistedCalendarMetrics] = useState<MonthCalendarMetrics | null>(null);
+  const calendarMetrics = persistedCalendarMetrics || fallbackCalendarMetrics;
+
+  const [manualSchedInput, setManualSchedInput] = useState<string>('');
+  const [savingManualSched, setSavingManualSched] = useState(false);
+  const [manualSchedStatus, setManualSchedStatus] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  const isSuperAdmin = userRole === 'superAdmin';
+  const canEditManualSched = isSuperAdmin && Boolean(selectedClientId) && selectedClientId !== 'all';
+
+  // Load saved company + month calendar configuration whenever company or payroll period changes
+  React.useEffect(() => {
+    let cancelled = false;
+    setManualSchedStatus(null);
+    if (!selectedClientId || selectedClientId === 'all') {
+      setPersistedCalendarMetrics(null);
+      setManualSchedInput(String(fallbackCalendarMetrics.scheduledWorkingDays));
+      return;
+    }
+
+    fetch(`/api/v1/attendance/calendar?month=${encodeURIComponent(monthStr)}&clientId=${encodeURIComponent(selectedClientId)}`)
+      .then(async (res) => {
+        const data = await res.json().catch(() => null);
+        if (cancelled) return;
+        if (res.ok && data?.ok && data.metrics) {
+          setPersistedCalendarMetrics(data.metrics);
+          setManualSchedInput(String(data.metrics.scheduledWorkingDays));
+        } else {
+          setPersistedCalendarMetrics(null);
+          setManualSchedInput(String(fallbackCalendarMetrics.scheduledWorkingDays));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setPersistedCalendarMetrics(null);
+          setManualSchedInput(String(fallbackCalendarMetrics.scheduledWorkingDays));
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [monthStr, selectedClientId, fallbackCalendarMetrics.scheduledWorkingDays]);
+
+  const handleSaveManualScheduledWorkingDays = async (clearToAuto = false) => {
+    if (!canEditManualSched) return;
+    const maxDays = calendarMetrics.totalCalendarDays;
+    let payloadValue: number | null = null;
+
+    if (!clearToAuto) {
+      const parsed = Number(manualSchedInput.trim());
+      if (!manualSchedInput.trim() || !Number.isFinite(parsed) || parsed < 1 || parsed > maxDays) {
+        setManualSchedStatus({
+          type: 'error',
+          text: `Enter a valid number between 1 and ${maxDays}.`,
+        });
+        return;
+      }
+      payloadValue = parsed;
+    }
+
+    setSavingManualSched(true);
+    setManualSchedStatus(null);
+    try {
+      const res = await fetch('/api/v1/attendance/calendar', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          month: monthStr,
+          clientId: selectedClientId,
+          manualScheduledWorkingDays: payloadValue,
+          preserveExistingCalendar: true,
+          manualOnly: true,
+        }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok || !data.metrics) {
+        setManualSchedStatus({
+          type: 'error',
+          text: data?.error || 'Failed to save Scheduled Working Days.',
+        });
+        return;
+      }
+      setPersistedCalendarMetrics(data.metrics);
+      setManualSchedInput(String(data.metrics.scheduledWorkingDays));
+      setManualSchedStatus({
+        type: 'success',
+        text: clearToAuto
+          ? `Reset to automatic (${data.metrics.scheduledWorkingDays} days).`
+          : `Saved (${data.metrics.scheduledWorkingDays} days).`,
+      });
+    } catch {
+      setManualSchedStatus({
+        type: 'error',
+        text: 'Network error saving Scheduled Working Days.',
+      });
+    } finally {
+      setSavingManualSched(false);
+    }
+  };
 
   // Reset pagination when filters change
   React.useEffect(() => {
@@ -569,20 +671,86 @@ export function MonthlyAttendanceTable({
               <span className="text-[10px] text-slate-400">({calendarMetrics.weeklyOffWeekdayNames.join(', ')})</span>
             </div>
 
-            <div className="flex items-center gap-1.5 bg-indigo-100/80 dark:bg-indigo-950/80 px-2.5 py-1 rounded-md border border-indigo-300 dark:border-indigo-800">
+            <div className="flex flex-wrap items-center gap-1.5 bg-indigo-100/80 dark:bg-indigo-950/80 px-2.5 py-1 rounded-md border border-indigo-300 dark:border-indigo-800">
               <span className="text-indigo-950 dark:text-indigo-200 font-medium">Scheduled Working Days:</span>
-              <strong className="font-mono text-indigo-900 dark:text-indigo-300 font-black text-sm">{calendarMetrics.scheduledWorkingDays}</strong>
+              {canEditManualSched ? (
+                <>
+                  <input
+                    type="number"
+                    min={1}
+                    max={calendarMetrics.totalCalendarDays}
+                    step={1}
+                    aria-label="Scheduled Working Days"
+                    value={manualSchedInput}
+                    onChange={(e) => {
+                      setManualSchedInput(e.target.value);
+                      if (manualSchedStatus) setManualSchedStatus(null);
+                    }}
+                    className="w-16 h-6 px-1.5 rounded border border-indigo-300 bg-white text-indigo-950 font-mono font-black text-sm text-center focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={savingManualSched}
+                    onClick={() => handleSaveManualScheduledWorkingDays(false)}
+                    className="h-6 px-2 text-[10px] font-semibold bg-[#14263F] text-white hover:bg-[#1b3252]"
+                  >
+                    {savingManualSched ? 'Saving...' : 'Save'}
+                  </Button>
+                  {calendarMetrics.isScheduledWorkingDaysManual && (
+                    <button
+                      type="button"
+                      disabled={savingManualSched}
+                      onClick={() => handleSaveManualScheduledWorkingDays(true)}
+                      className="text-[10px] text-indigo-800 hover:underline font-semibold px-1"
+                    >
+                      Auto
+                    </button>
+                  )}
+                </>
+              ) : (
+                <strong className="font-mono text-indigo-900 dark:text-indigo-300 font-black text-sm">
+                  {calendarMetrics.scheduledWorkingDays}
+                </strong>
+              )}
+              <Badge
+                variant="outline"
+                className={`text-[9px] px-1 py-0 ${
+                  calendarMetrics.isScheduledWorkingDaysManual
+                    ? 'bg-amber-100 text-amber-900 border-amber-300'
+                    : 'bg-white text-slate-600 border-slate-200'
+                }`}
+              >
+                {calendarMetrics.isScheduledWorkingDaysManual ? 'Manual' : 'Auto'}
+              </Badge>
             </div>
           </div>
         </div>
 
-        <div className="mt-2 pt-2 border-t border-blue-100 dark:border-slate-800/80 flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400">
+        <div className="mt-2 pt-2 border-t border-blue-100 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-400">
           <span>
-            Formula: <code className="font-mono font-bold text-indigo-900 dark:text-indigo-300">Scheduled Working Days = Calendar Days ({calendarMetrics.totalCalendarDays}) − Configured Weekly Off Days ({calendarMetrics.weeklyOffDays}) = {calendarMetrics.scheduledWorkingDays} Days</code>
+            {calendarMetrics.isScheduledWorkingDaysManual ? (
+              <>
+                Manual Override: <code className="font-mono font-bold text-amber-900 dark:text-amber-300">Scheduled Working Days = {calendarMetrics.scheduledWorkingDays} Days</code>{' '}
+                <span className="text-[10px] text-slate-500">
+                  (Auto was {calendarMetrics.autoScheduledWorkingDays ?? Math.max(0, calendarMetrics.totalCalendarDays - calendarMetrics.weeklyOffDays)}; Weekly Offs remain {calendarMetrics.weeklyOffDays})
+                </span>
+              </>
+            ) : (
+              <>
+                Formula: <code className="font-mono font-bold text-indigo-900 dark:text-indigo-300">Scheduled Working Days = Calendar Days ({calendarMetrics.totalCalendarDays}) − Configured Weekly Off Days ({calendarMetrics.weeklyOffDays}) = {calendarMetrics.scheduledWorkingDays} Days</code>
+              </>
+            )}
           </span>
-          <span className="text-[10px] text-slate-500 italic">
-            Common monthly reference for salary calculations (Rate Per Day, Inc. Rate/Hr, Earned Basic, DA, EL)
-          </span>
+          {manualSchedStatus ? (
+            <span className={`text-[10px] font-semibold ${manualSchedStatus.type === 'error' ? 'text-rose-600' : 'text-emerald-700'}`}>
+              {manualSchedStatus.text}
+            </span>
+          ) : (
+            <span className="text-[10px] text-slate-500 italic">
+              Common monthly reference for salary calculations (Rate Per Day, Inc. Rate/Hr, Earned Basic, DA, EL)
+            </span>
+          )}
         </div>
       </div>
 

@@ -400,12 +400,14 @@ export function roundPaise(amount: number): number {
 }
 
 export function formatINR(amount: number): string {
+  const safe = Number.isFinite(amount) ? amount : 0;
+  const normalized = Math.abs(safe) < 0.005 ? 0 : safe;
   return new Intl.NumberFormat('en-IN', {
     style: 'currency',
     currency: 'INR',
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
-  }).format(amount || 0);
+  }).format(normalized);
 }
 
 /**

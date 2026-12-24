@@ -238,7 +238,7 @@ nextjs-portal,
 
 @page {
   size: A4 portrait;
-  margin: 8mm;
+  margin: 7mm 8mm;
 }
 
 @media print {
@@ -267,9 +267,13 @@ nextjs-portal,
   .payslip-print-sheet {
     display: flex;
     flex-direction: column;
+    justify-content: flex-start;
     gap: 3mm;
     width: 100% !important;
     max-width: 100% !important;
+    height: 280mm !important;
+    max-height: 280mm !important;
+    box-sizing: border-box !important;
     page-break-after: always;
     break-after: page;
     page-break-inside: avoid;
@@ -282,14 +286,21 @@ nextjs-portal,
   }
 
   .payslip-sheet-divider {
-    border-top: 1px dashed #cbd5e1;
+    border-top: 1px dashed #94a3b8;
     width: 100%;
     margin: 0;
+    flex-shrink: 0;
   }
 
   .payslip-print-page {
     width: 100% !important;
     max-width: 100% !important;
+    height: 138mm !important;
+    max-height: 138mm !important;
+    box-sizing: border-box !important;
+    display: flex !important;
+    flex-direction: column !important;
+    justify-content: space-between !important;
     box-shadow: none !important;
     background: #ffffff !important;
     page-break-inside: avoid;

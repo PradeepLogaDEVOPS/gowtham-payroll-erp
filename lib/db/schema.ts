@@ -238,6 +238,52 @@ CREATE TABLE IF NOT EXISTS salary_component_definitions (
     updated_at TEXT NOT NULL
 );
 
+-- 9C-2. SALARY COMPONENT FORMULA VERSIONS (Company-Wise & Global Versioning)
+CREATE TABLE IF NOT EXISTS salary_component_formula_versions (
+    id TEXT PRIMARY KEY,
+    component_code TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    formula_name TEXT,
+    formula_text TEXT NOT NULL,
+    formula_definition_json TEXT NOT NULL,
+    client_scope TEXT DEFAULT 'all',
+    effective_from TEXT,
+    effective_to TEXT,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    rule_mode TEXT DEFAULT 'advanced',
+    visual_rules_json TEXT DEFAULT NULL,
+    change_reason TEXT,
+    created_by TEXT NOT NULL DEFAULT 'system',
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(component_code) REFERENCES salary_component_definitions(code)
+);
+
+CREATE INDEX IF NOT EXISTS idx_scfv_scope_active
+ON salary_component_formula_versions(component_code, client_scope, is_active, effective_from, effective_to);
+
+-- 9C-2. SALARY COMPONENT FORMULA VERSIONS (Company-Wise & Global Versioning)
+CREATE TABLE IF NOT EXISTS salary_component_formula_versions (
+    id TEXT PRIMARY KEY,
+    component_code TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    formula_name TEXT,
+    formula_text TEXT NOT NULL,
+    formula_definition_json TEXT NOT NULL,
+    client_scope TEXT DEFAULT 'all',
+    effective_from TEXT,
+    effective_to TEXT,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    rule_mode TEXT DEFAULT 'advanced',
+    visual_rules_json TEXT DEFAULT NULL,
+    change_reason TEXT,
+    created_by TEXT NOT NULL DEFAULT 'system',
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(component_code) REFERENCES salary_component_definitions(code)
+);
+
+CREATE INDEX IF NOT EXISTS idx_scfv_scope_active
+ON salary_component_formula_versions(component_code, client_scope, is_active, effective_from, effective_to);
+
 -- 9D. MONTHLY EARNINGS RECORDS (Phase 4 Earned & Additional Earnings Results)
 CREATE TABLE IF NOT EXISTS monthly_earnings_records (
     id TEXT PRIMARY KEY,
@@ -465,6 +511,7 @@ CREATE TABLE IF NOT EXISTS company_work_calendar_configs (
     policy_type TEXT NOT NULL DEFAULT 'standard_4_offs' CHECK(policy_type IN ('standard_4_offs', 'custom_count', 'weekday_pattern')),
     weekly_off_weekdays_json TEXT,
     payroll_salary_divisor REAL DEFAULT NULL,
+    manual_scheduled_working_days REAL DEFAULT NULL,
     notes TEXT,
     created_by TEXT,
     approved_by TEXT,
@@ -624,10 +671,23 @@ async function runInitDatabaseInternal(c: Client): Promise<void> {
     'ALTER TABLE salary_structures ADD COLUMN total_actual_earnings_paise INTEGER DEFAULT 0',
     'ALTER TABLE salary_structures ADD COLUMN remarks TEXT',
     'ALTER TABLE company_work_calendar_configs ADD COLUMN payroll_salary_divisor REAL DEFAULT NULL',
+    'ALTER TABLE company_work_calendar_configs ADD COLUMN manual_scheduled_working_days REAL DEFAULT NULL',
     'ALTER TABLE client_companies ADD COLUMN default_pf_applicable INTEGER DEFAULT NULL',
     'ALTER TABLE client_companies ADD COLUMN default_esi_applicable INTEGER DEFAULT NULL',
     'ALTER TABLE employees ADD COLUMN pf_applicable INTEGER DEFAULT NULL',
     'ALTER TABLE employees ADD COLUMN esi_applicable INTEGER DEFAULT NULL',
+    'ALTER TABLE salary_component_definitions ADD COLUMN formula_text TEXT',
+    'ALTER TABLE salary_component_definitions ADD COLUMN formula_definition_json TEXT',
+    'ALTER TABLE salary_component_definitions ADD COLUMN client_scope TEXT DEFAULT \'all\'',
+    'ALTER TABLE salary_component_definitions ADD COLUMN effective_from TEXT',
+    'ALTER TABLE salary_component_definitions ADD COLUMN effective_to TEXT',
+    'ALTER TABLE salary_component_definitions ADD COLUMN formula_version INTEGER DEFAULT 1',
+    'ALTER TABLE salary_component_formula_versions ADD COLUMN client_scope TEXT DEFAULT \'all\'',
+    'ALTER TABLE salary_component_formula_versions ADD COLUMN effective_from TEXT',
+    'ALTER TABLE salary_component_formula_versions ADD COLUMN effective_to TEXT',
+    'ALTER TABLE salary_component_formula_versions ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1',
+    'ALTER TABLE salary_component_formula_versions ADD COLUMN rule_mode TEXT DEFAULT \'advanced\'',
+    'ALTER TABLE salary_component_formula_versions ADD COLUMN visual_rules_json TEXT DEFAULT NULL',
   ];
 
   for (const colStmt of salaryStructureColumns) {

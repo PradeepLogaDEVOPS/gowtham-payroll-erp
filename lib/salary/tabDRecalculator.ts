@@ -289,7 +289,9 @@ export function recalculateRowEarnings(
       calcBonus = bRes.eligible ? bRes.roundedBonus : 0;
     } else if (bonusFormula) {
       const bTest = testFormula(bonusFormula, context);
-      calcBonus = bTest.success ? Math.round(bTest.result || 0) : 0;
+      const rawB = bTest.result || 0;
+      const keepDecimals = bonusCmp?.formulaDefinition?.roundingRule === 'none';
+      calcBonus = bTest.success ? (keepDecimals ? rawB : Math.round(rawB)) : 0;
     } else {
       calcBonus = basicPlusDa > 0 ? Math.round(basicPlusDa * 0.0833) : 0;
     }
@@ -297,10 +299,19 @@ export function recalculateRowEarnings(
     updated.isBonusAutoCalculated = true;
   }
 
-  // 5. Recalculate Attendance Bonus using mandatory Total Paid Days rule if not manually overridden
-  // Paid Days >= 27 -> ₹750; Paid Days >= 26 -> ₹500; Paid Days <= 25 -> ₹0
+  // 5. Recalculate Attendance Bonus using active company/global formula if configured, else fallback rule
   if (!updated.isAttendanceBonusOverridden) {
-    const calcAttBonus = calculateAttendanceBonusFromPaidDays(payableDays);
+    const attFormula = getFormula(attCmp);
+    let calcAttBonus: number | null = null;
+    if (attFormula) {
+      const aTest = testFormula(attFormula, context);
+      if (aTest.success && typeof aTest.result === 'number' && Number.isFinite(aTest.result)) {
+        calcAttBonus = Math.max(0, Math.round(aTest.result));
+      }
+    }
+    if (calcAttBonus === null) {
+      calcAttBonus = calculateAttendanceBonusFromPaidDays(payableDays);
+    }
     updated.attendanceBonus = String(calcAttBonus);
     updated.isAttendanceBonusAutoCalculated = true;
   }
@@ -309,9 +320,9 @@ export function recalculateRowEarnings(
   if (!updated.isIncentiveOverridden) {
     let calcIncentive = 0;
     const effectiveHours =
-      updated.otHours !== undefined && updated.otHours > 0
+      updated.otHours !== undefined && updated.otHours !== 0
         ? updated.otHours
-        : numIncentiveHours > 0
+        : numIncentiveHours !== 0
         ? numIncentiveHours
         : 0;
     const effectiveRate = updated.incentiveRatePerHour || (incentiveCmp?.formulaDefinition?.rateMultiplier || 100);
@@ -324,7 +335,7 @@ export function recalculateRowEarnings(
       }
     }
 
-    if (calcIncentive === 0 && effectiveHours > 0 && effectiveRate > 0) {
+    if (calcIncentive === 0 && effectiveHours !== 0 && effectiveRate > 0) {
       calcIncentive = Math.round(effectiveHours * effectiveRate);
     }
 
@@ -365,12 +376,28 @@ export function recalculateRowEarnings(
     }
   }
 
-  // Earned Conveyance Allowance: ROUND((Actual Conveyance / 30) * Total Paid Days, 0)
+  // Earned Conveyance Allowance: Active Formula or ROUND((Actual Conveyance / 30) * Total Paid Days, 0)
   const actualConv = Number(updated.actualConveyance) || 0;
   const payDays = Number(updated.payableDays) || 0;
   const calDays = Number(updated.totalCalendarDays || updated.periodDays || 0);
-  const computedEarnedConv =
-    actualConv > 0 && payDays > 0 ? Math.round((actualConv / 30) * payDays) : 0;
+  const convCmp = components.find((c) => {
+    const code = (c.code || '').toLowerCase();
+    return code === 'conveyance' || code === 'earned_conveyance';
+  });
+  const convFormula = getFormula(convCmp);
+  let computedEarnedConv = 0;
+  if (convFormula) {
+    const convContext = { ...context, actual_conveyance: actualConv };
+    const res = testFormula(convFormula, convContext);
+    computedEarnedConv =
+      res.success && res.result !== undefined && res.result >= 0
+        ? Math.round(res.result)
+        : actualConv > 0 && payDays > 0
+        ? Math.round((actualConv / 30) * payDays)
+        : 0;
+  } else {
+    computedEarnedConv = actualConv > 0 && payDays > 0 ? Math.round((actualConv / 30) * payDays) : 0;
+  }
   updated.earnedConveyance = computedEarnedConv > 0 ? String(computedEarnedConv) : '';
 
   // Earned Variable Transport Allowance: (Actual / Calendar Days) * Paid Days

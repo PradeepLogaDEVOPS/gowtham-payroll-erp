@@ -3,6 +3,7 @@ import { getDatabaseClient, queryAll, queryOne, execute } from '../db/sqlite';
 import { getCompanyMonthCalendarMetrics, getCompanyYearCalendarMetrics } from '../attendance/calendarConfigRepo';
 import { calculatePresentDays, calculateTotalWorkingDays, calculatePayableDays } from '../attendance/calculations';
 import { calculateReferenceRates } from './rateCalculator';
+import { FormulaExecutionEngine } from './formulaExecutionEngine';
 
 export type MonthlyMappingStatus = 'Not Imported' | 'Matched' | 'Confirmed' | 'Warning' | 'Unmatched';
 
@@ -375,12 +376,19 @@ export async function getEmployeeMonthlyAttendanceMapping(options: {
     }
   }
 
+  const formulaEngine = new FormulaExecutionEngine(db);
+  await formulaEngine.preloadActiveFormulas(period);
+  const rateFormula = await formulaEngine.getActiveFormula('rate_per_day', period, clientId);
+  const incFormula = await formulaEngine.getActiveFormula('incentive_rate_per_hour', period, clientId);
+
   const rates = calculateReferenceRates({
     actualBasic: basicPlusDa || 0,
     actualDa: 0,
     actualBasicPlusDa: basicPlusDa || 0,
     totalActual: totalActual || 0,
     scheduledWorkingDays: selectedCal.scheduledWorkingDays,
+    ratePerDayFormula: rateFormula?.formulaText,
+    incentiveRateFormula: incFormula?.formulaText,
   });
 
   return {

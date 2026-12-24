@@ -30,6 +30,7 @@ export interface SavedCalendarConfigRecord {
   policy_type: WorkCalendarPolicyType;
   weekly_off_weekdays_json: string | null;
   payroll_salary_divisor?: number | null;
+  manual_scheduled_working_days?: number | null;
   notes: string | null;
   created_by: string | null;
   approved_by: string | null;
@@ -96,6 +97,7 @@ export async function getPersistedCalendarConfig(
         weeklyOffCount: row.weekly_off_days,
         weeklyOffWeekdays: weekdays,
         payrollSalaryDivisor: row.payroll_salary_divisor ?? null,
+        manualScheduledWorkingDays: row.manual_scheduled_working_days ?? null,
         clientId: row.client_id || undefined,
         notes: row.notes || undefined,
         approvedBy: row.approved_by || undefined,
@@ -163,6 +165,7 @@ export async function getCompanyMonthCalendarMetrics(
   const payrollSalaryDivisor = saved
     ? (saved.payroll_salary_divisor ?? null)
     : (defaultConfig?.payroll_salary_divisor ?? null);
+  const manualScheduledWorkingDays = saved?.manual_scheduled_working_days ?? null;
 
   return calculateMonthCalendarMetrics(month, {
     policyType,
@@ -170,6 +173,7 @@ export async function getCompanyMonthCalendarMetrics(
     weeklyOffWeekdays: weekdays,
     holidayDates,
     payrollSalaryDivisor,
+    manualScheduledWorkingDays,
     clientId: clientId && clientId !== 'all' ? clientId : undefined,
   });
 }
@@ -202,6 +206,7 @@ export async function savePersistedCalendarConfig(params: {
   policyType?: WorkCalendarPolicyType;
   weeklyOffWeekdays?: number[];
   payrollSalaryDivisor?: number | null;
+  manualScheduledWorkingDays?: number | null;
   notes?: string;
   userEmail: string;
   approvedBy?: string;
@@ -235,7 +240,20 @@ export async function savePersistedCalendarConfig(params: {
 
   const baseMetrics = calculateMonthCalendarMetrics(params.month, params.weeklyOffDays);
   const totalCalendarDays = baseMetrics.totalCalendarDays;
-  const scheduledWorkingDays = Math.max(0, totalCalendarDays - params.weeklyOffDays);
+  const autoScheduledWorkingDays = Math.max(0, totalCalendarDays - params.weeklyOffDays);
+  const rawManual = params.manualScheduledWorkingDays;
+  let validManual: number | null = null;
+  if (rawManual !== undefined && rawManual !== null) {
+    const numManual = Number(rawManual);
+    if (!Number.isFinite(numManual) || numManual < 1 || numManual > totalCalendarDays) {
+      return {
+        ok: false,
+        message: `Manual Scheduled Working Days must be between 1 and ${totalCalendarDays} for ${params.month}.`,
+      };
+    }
+    validManual = numManual;
+  }
+  const scheduledWorkingDays = validManual !== null ? validManual : autoScheduledWorkingDays;
   const weekdaysJson = params.weeklyOffWeekdays ? JSON.stringify(params.weeklyOffWeekdays) : null;
   const configId = `cal_cfg_${params.month}_${params.clientId || 'all'}`;
 
@@ -267,6 +285,7 @@ export async function savePersistedCalendarConfig(params: {
       params.payrollSalaryDivisor !== undefined && params.payrollSalaryDivisor !== null && params.payrollSalaryDivisor > 0
         ? Number(params.payrollSalaryDivisor)
         : null,
+    manual_scheduled_working_days: validManual,
     notes: params.notes || null,
     created_by: params.userEmail,
     approved_by: params.approvedBy || params.userEmail,
@@ -280,14 +299,16 @@ export async function savePersistedCalendarConfig(params: {
       {
         sql: `INSERT INTO company_work_calendar_configs (
                 id, client_id, month, total_calendar_days, weekly_off_days, scheduled_working_days,
-                policy_type, weekly_off_weekdays_json, payroll_salary_divisor, notes, created_by, approved_by, is_locked, created_at, updated_at
-              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                policy_type, weekly_off_weekdays_json, payroll_salary_divisor, manual_scheduled_working_days,
+                notes, created_by, approved_by, is_locked, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
               ON CONFLICT(client_id, month) DO UPDATE SET
                 weekly_off_days = excluded.weekly_off_days,
                 scheduled_working_days = excluded.scheduled_working_days,
                 policy_type = excluded.policy_type,
                 weekly_off_weekdays_json = excluded.weekly_off_weekdays_json,
                 payroll_salary_divisor = excluded.payroll_salary_divisor,
+                manual_scheduled_working_days = excluded.manual_scheduled_working_days,
                 notes = excluded.notes,
                 approved_by = excluded.approved_by,
                 updated_at = excluded.updated_at`,
@@ -301,6 +322,7 @@ export async function savePersistedCalendarConfig(params: {
           record.policy_type,
           record.weekly_off_weekdays_json,
           record.payroll_salary_divisor ?? null,
+          record.manual_scheduled_working_days ?? null,
           record.notes,
           record.created_by,
           record.approved_by,

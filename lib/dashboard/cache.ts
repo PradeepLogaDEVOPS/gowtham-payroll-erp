@@ -46,6 +46,45 @@ export interface DailyAttendanceCardStats {
   isComplete: boolean;
 }
 
+export interface PayrollFinancialSummary {
+  hasPayrollRun: boolean;
+  isDraft: boolean;
+  basicEarnings: number;
+  daEarnings: number;
+  hra: number;
+  conveyance: number;
+  otherAllowances: number;
+  variableTransport: number;
+  washingAllowance: number;
+  grossEarnings: number;
+  pfDeduction: number;
+  esiDeduction: number;
+  otherDeductions: number;
+  totalDeductions: number;
+  netPayable: number;
+  applicableComponents: string[];
+}
+
+export interface PayrollWorkflowSummary {
+  draftCount: number;
+  draftAmount: number;
+  pendingCount: number;
+  pendingAmount: number;
+  completedCount: number;
+  completedAmount: number;
+  payslipsGenerated: number;
+  payslipsPending: number;
+}
+
+export interface EmployeeComplianceSummary {
+  withSalaryStructure: number;
+  missingSalaryStructure: number;
+  pfApplicable: number;
+  esiApplicable: number;
+  attendanceExceptions: number;
+  pendingPayrollProcessing: number;
+}
+
 export interface LiveStats {
   period: string;
   availablePeriods: string[];
@@ -80,6 +119,9 @@ export interface LiveStats {
   allClients: { id: string; name: string; status: string; activeEmployeeCount: number }[];
   dailyAttendance: DailyAttendanceCardStats;
   attendance?: AttendanceOverviewStats;
+  financialSummary?: PayrollFinancialSummary;
+  workflowSummary?: PayrollWorkflowSummary;
+  complianceSummary?: EmployeeComplianceSummary;
 }
 
 const statsCache = new Map<string, { stats: LiveStats; timestamp: number }>();

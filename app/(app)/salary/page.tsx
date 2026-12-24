@@ -61,6 +61,7 @@ import {
   computeLiveEarningsSummary,
   type EmployeeEarnedGridRow,
 } from '@/lib/salary/tabDRecalculator';
+import { getComponentFormulaSummary } from '@/lib/salary/visualFormulaHelper';
 
 import dynamic from 'next/dynamic';
 
@@ -217,6 +218,7 @@ export default function SalaryPage() {
   const [selectedMonth, setSelectedMonth] = useState<string>('2026-09');
   const [weeklyOffDays, setWeeklyOffDays] = useState<number[]>([0]); // Default: [0] = Sunday
   const [payrollSalaryDivisor, setPayrollSalaryDivisor] = useState<number | null>(null);
+  const [manualScheduledWorkingDays, setManualScheduledWorkingDays] = useState<number | null>(null);
   const [calendarConfigModalOpen, setCalendarConfigModalOpen] = useState(false);
 
   const weeklyOffKey = weeklyOffDays.join(',');
@@ -270,9 +272,15 @@ export default function SalaryPage() {
   const structuresRef = useRef<any[]>(
     initialCacheValid ? salaryMemoryCache!.structures : []
   );
-  const [components, setComponents] = useState<SalaryComponentDefinition[]>(() =>
+  const [components, setComponents] = useState<Array<SalaryComponentDefinition & {
+    policyStatus?: 'global_default' | 'company_custom' | 'inactive';
+    ruleMode?: string;
+    visualRulesJson?: string | null;
+  }>>(() =>
     initialCacheValid ? salaryMemoryCache!.components : []
   );
+  const [tabCClientId, setTabCClientId] = useState<string>(() => selectedClientId || 'all');
+  const tabCManualSelectionRef = useRef<boolean>(false);
   const componentsRef = useRef<SalaryComponentDefinition[]>(
     initialCacheValid ? salaryMemoryCache!.components : []
   );
@@ -492,9 +500,11 @@ export default function SalaryPage() {
 
   // 3. Fetch components — reuses user-scoped cache when valid
   const componentsSeqRef = useRef(0);
-  const fetchComponents = useCallback(async (force = false) => {
+  const fetchComponents = useCallback(async (force = false, clientScopeOverride?: string) => {
+    const scope = clientScopeOverride ?? tabCClientId;
     if (
       !force &&
+      scope === 'all' &&
       currentUserId &&
       salaryComponentsCache &&
       salaryComponentsCache.userId === currentUserId &&
@@ -506,25 +516,22 @@ export default function SalaryPage() {
     }
     const seq = ++componentsSeqRef.current;
     try {
-      if (force || !inFlightComponentsPromise) {
-        inFlightComponentsPromise = fetch('/api/v1/salary/components')
-          .then(async (res) => {
-            const data = await res.json();
-            if (res.ok && data?.ok && Array.isArray(data.components)) {
-              return data.components as SalaryComponentDefinition[];
-            }
-            return null;
-          })
-          .finally(() => {
-            inFlightComponentsPromise = null;
-          });
-      }
-      const loadedComponents = await inFlightComponentsPromise;
+      const url =
+        scope && scope !== 'all'
+          ? `/api/v1/salary/components?clientId=${encodeURIComponent(scope)}`
+          : '/api/v1/salary/components';
+      const loadedComponents = await fetch(url).then(async (res) => {
+        const data = await res.json();
+        if (res.ok && data?.ok && Array.isArray(data.components)) {
+          return data.components as SalaryComponentDefinition[];
+        }
+        return null;
+      });
       if (seq !== componentsSeqRef.current) return;
       if (loadedComponents) {
         componentsRef.current = loadedComponents;
         setComponents(loadedComponents);
-        if (currentUserId) {
+        if (currentUserId && scope === 'all') {
           salaryComponentsCache = {
             userId: currentUserId,
             components: loadedComponents,
@@ -535,7 +542,7 @@ export default function SalaryPage() {
     } catch (err: any) {
       console.error('Error fetching components:', err);
     }
-  }, [currentUserId]);
+  }, [currentUserId, tabCClientId]);
 
   // 4. Fetch revisions (deferred until Revisions tab is opened)
   const revisionsFetchAbortRef = useRef<AbortController | null>(null);
@@ -611,6 +618,9 @@ export default function SalaryPage() {
         if (data.calendarMetrics && 'payrollSalaryDivisor' in data.calendarMetrics) {
           setPayrollSalaryDivisor(data.calendarMetrics.payrollSalaryDivisor ?? null);
         }
+        if (data.calendarMetrics && 'manualScheduledWorkingDays' in data.calendarMetrics) {
+          setManualScheduledWorkingDays(data.calendarMetrics.manualScheduledWorkingDays ?? null);
+        }
 
         // Initialize Tab D editable grid rows with active formula evaluation and dynamic work calendar metrics
         const currentCalMetrics = calculateMonthCalendarMetrics(selectedMonth, weeklyOffDays);
@@ -659,7 +669,7 @@ export default function SalaryPage() {
             totalActual: r.totalActualEarnings,
             ratePerDay: masterRpd,
             incentiveRatePerHour: masterIrph,
-            incentiveHours: r.otHours > 0 ? String(r.otHours) : '',
+            incentiveHours: r.otHours !== 0 ? String(r.otHours) : '',
             earnedBasic: r.earnedBasic > 0 ? String(r.earnedBasic) : '',
             earnedDa: r.earnedDa > 0 ? String(r.earnedDa) : '',
             earnedHra: r.earnedHra > 0 ? String(r.earnedHra) : '',
@@ -672,7 +682,7 @@ export default function SalaryPage() {
               r.isAttendanceBonusOverridden || r.hasEarnedRecord || r.attendanceBonus > 0
                 ? String(r.attendanceBonus ?? 0)
                 : '',
-            incentive: r.incentiveEarnings > 0 ? String(r.incentiveEarnings) : '',
+            incentive: r.incentiveEarnings !== 0 ? String(r.incentiveEarnings) : '',
             bonus:
               r.isBonusOverridden || r.hasEarnedRecord || r.bonus > 0
                 ? String(r.bonus ?? 0)
@@ -829,6 +839,9 @@ export default function SalaryPage() {
       if (prevKey.split('::')[1] !== selectedClientId) {
         setRevisions([]);
         loadedRevisionsKeyRef.current = null;
+        tabCManualSelectionRef.current = false;
+        setTabCClientId(selectedClientId || 'all');
+        fetchComponents(true, selectedClientId || 'all');
       }
       setSalaryPage(1);
       setLoading(true);
@@ -1370,8 +1383,9 @@ export default function SalaryPage() {
       policyType: 'weekday_pattern',
       weeklyOffWeekdays: weeklyOffDays,
       payrollSalaryDivisor,
+      manualScheduledWorkingDays,
     });
-  }, [selectedMonth, weeklyOffDays, payrollSalaryDivisor]);
+  }, [selectedMonth, weeklyOffDays, payrollSalaryDivisor, manualScheduledWorkingDays]);
 
   const calendarDaysInPeriod = monthCalendarMetrics.totalCalendarDays;
   const scheduledWeeklyOffDays = monthCalendarMetrics.weeklyOffDays;
@@ -1672,7 +1686,6 @@ export default function SalaryPage() {
         (r.earnedOther !== '' && Number(r.earnedOther) < 0) ||
         (r.earnedEl !== '' && Number(r.earnedEl) < 0) ||
         (r.attendanceBonus !== '' && Number(r.attendanceBonus) < 0) ||
-        (r.incentive !== '' && Number(r.incentive) < 0) ||
         (r.bonus !== '' && Number(r.bonus) < 0)
       );
     });
@@ -2969,18 +2982,45 @@ export default function SalaryPage() {
         </TabsContent>
 
         {/* ══════════════════════════════════════════════════════════════
-            TAB C: SALARY COMPONENTS (PLAIN-LANGUAGE HR GUIDE)
+            TAB C: COMPANY-WISE PAYROLL FORMULA & RULES STUDIO
         ══════════════════════════════════════════════════════════════ */}
         <TabsContent value="components" className="pt-4 space-y-4">
           <div className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b pb-3 border-slate-200 gap-2">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between border-b pb-3 border-slate-200 gap-3">
               <div>
-                <h3 className="text-sm font-bold text-[#14263F]">Salary Components Catalog</h3>
+                <h3 className="text-sm font-bold text-[#14263F]">Company-Wise Payroll Formula & Rules Studio</h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Pre-configured salary and earnings definitions. Operators enter monthly earned values directly in Tab D.
+                  Configure global defaults or company-specific payroll formulas using Visual Rules, Templates, or the Safe Formula Editor.
                 </p>
               </div>
-              <Badge className="bg-[#14263F] text-white text-xs px-2.5 py-1">System Master</Badge>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs font-semibold text-slate-600">Company Policy:</span>
+                  <Select
+                    value={tabCClientId}
+                    onValueChange={(val) => {
+                      tabCManualSelectionRef.current = true;
+                      setTabCClientId(val);
+                      fetchComponents(true, val);
+                    }}
+                  >
+                    <SelectTrigger className="h-8 text-xs w-64 bg-white border-slate-200">
+                      <SelectValue placeholder="Global Default (All Companies)" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">Global Default (All Companies)</SelectItem>
+                      {clients.map((c) => (
+                        <SelectItem key={c.id} value={c.id}>
+                          {c.code ? `${c.code} — ${c.name}` : c.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <Badge className="bg-[#14263F] text-white text-xs px-2.5 py-1">
+                  {tabCClientId === 'all' ? 'Global Default' : 'Company Scope'}
+                </Badge>
+              </div>
             </div>
 
             <div className="border rounded-xl overflow-hidden bg-white border-slate-200">
@@ -2988,66 +3028,108 @@ export default function SalaryPage() {
                 <table className="w-full text-xs">
                   <thead className="border-b bg-slate-50 border-slate-200 text-slate-700 font-semibold">
                     <tr>
-                      <th className="py-3 px-3 text-left">Component Name</th>
-                      <th className="py-3 px-3 text-left">HR Purpose & Meaning</th>
-                      <th className="py-3 px-3 text-left">Source / Entry Layer</th>
-                      <th className="py-3 px-3 text-center">Admin Settings</th>
+                      <th className="py-3 px-3 text-left">Component</th>
+                      <th className="py-3 px-3 text-left">Company Scope</th>
+                      <th className="py-3 px-3 text-left">Calculation Type</th>
+                      <th className="py-3 px-3 text-left">Active Rule</th>
+                      <th className="py-3 px-3 text-center">Version</th>
+                      <th className="py-3 px-3 text-center">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {components.map((cmp) => (
+                    {components.map((cmp) => {
+                      const summary = getComponentFormulaSummary(cmp);
+                      return (
                       <tr key={cmp.id} className="hover:bg-slate-50/80 transition-colors">
                         <td className="py-3 px-3">
                           <div className="font-bold text-[#14263F] text-xs">{cmp.name}</div>
-                          <span className="font-mono text-[10px] text-slate-400 bg-slate-50 px-1 py-0.5 rounded border border-slate-100 inline-block mt-0.5">
-                            code: {cmp.code}
-                          </span>
-                        </td>
-                        <td className="py-3 px-3 text-slate-600 max-w-sm">
-                          {cmp.description || 'Standard earnings component.'}
+                          <div className="text-[10px] text-slate-400 truncate max-w-[240px]" title={cmp.description}>
+                            {cmp.description || 'Salary component'}
+                          </div>
                         </td>
                         <td className="py-3 px-3">
-                          {cmp.code === 'rate_per_day' || cmp.code === 'incentive_rate_per_hour' ? (
-                            <div className="flex flex-col gap-1 max-w-xs">
-                              <Badge className="text-[10px] bg-amber-50 text-amber-900 border-amber-300 font-semibold w-fit">
-                                Calculation Reference Input (Formula Based)
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {cmp.policyStatus === 'company_custom' ? (
+                              <Badge className="text-[10px] bg-emerald-50 text-emerald-800 border-emerald-200 font-semibold">
+                                Company Custom
                               </Badge>
-                              {cmp.formulaText && (
-                                <span className="font-mono text-[10px] text-slate-500 truncate" title={cmp.formulaText}>
-                                  {cmp.formulaText}
-                                </span>
-                              )}
+                            ) : cmp.policyStatus === 'inactive' ? (
+                              <Badge variant="outline" className="text-[10px] bg-slate-100 text-slate-500">
+                                Inactive
+                              </Badge>
+                            ) : (
+                              <Badge variant="outline" className="text-[10px] bg-slate-50 text-slate-700 font-semibold">
+                                Global Default
+                              </Badge>
+                            )}
+                          </div>
+                          {(cmp.effectiveFrom || cmp.effectiveTo) && (
+                            <div className="text-[10px] text-slate-400 font-mono mt-0.5">
+                              {cmp.effectiveFrom || '2026-01-01'} → {cmp.effectiveTo || 'Open'}
                             </div>
-                          ) : cmp.inputMethod === 'formula' ? (
-                            <Badge className="text-[10px] bg-indigo-50 text-indigo-900 border-indigo-200 font-medium flex items-center gap-1 max-w-xs truncate" title={cmp.formulaText}>
-                              <Sparkles className="h-3 w-3 text-indigo-600 shrink-0" />
-                              <span className="font-mono truncate">{cmp.formulaText || 'Formula Based'}</span>
-                            </Badge>
-                          ) : (
-                            <Badge variant="outline" className="text-[10px] bg-slate-50 text-slate-700 font-semibold">
-                              {cmp.code === 'basic' || cmp.code === 'da' || cmp.code === 'hra'
-                                ? 'Fixed Salary Master (Actual)'
-                                : cmp.inputMethod === 'attendance'
-                                ? 'Attendance Based'
-                                : 'Monthly Earned Input (Tab D)'}
-                            </Badge>
                           )}
                         </td>
+                        <td className="py-3 px-3">
+                          <Badge variant="outline" className="text-[10px] bg-indigo-50/60 text-indigo-900 border-indigo-200 font-semibold">
+                            {summary.calculationTypeLabel}
+                          </Badge>
+                        </td>
+                        <td className="py-3 px-3">
+                          <span className="text-xs text-slate-700 font-medium block max-w-sm" title={summary.activeRuleText}>
+                            {summary.activeRuleText}
+                          </span>
+                        </td>
                         <td className="py-3 px-3 text-center">
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            className="h-7 px-2.5 text-[11px] gap-1 border-slate-200 text-slate-700 hover:bg-slate-100"
-                            onClick={() => {
-                              setConfiguringComponent(cmp);
-                              setConfigModalOpen(true);
-                            }}
-                          >
-                            <Sliders className="h-3 w-3" /> Config
-                          </Button>
+                          <Badge variant="outline" className="font-mono text-[10px] bg-white">
+                            v{cmp.formulaVersion || 1}
+                          </Badge>
+                        </td>
+                        <td className="py-3 px-3 text-center">
+                          <div className="flex items-center justify-center gap-1.5">
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              className="h-7 px-2.5 text-[11px] gap-1 border-slate-200 text-slate-700 hover:bg-slate-100"
+                              onClick={() => {
+                                setConfiguringComponent(cmp);
+                                setConfigModalOpen(true);
+                              }}
+                            >
+                              <Sliders className="h-3 w-3" /> Edit
+                            </Button>
+                            {tabCClientId !== 'all' && cmp.policyStatus === 'company_custom' && (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="h-7 px-2 text-[10px] text-rose-700 hover:bg-rose-50"
+                                onClick={async () => {
+                                  const res = await fetch('/api/v1/salary/components', {
+                                    method: 'PATCH',
+                                    headers: { 'Content-Type': 'application/json' },
+                                    body: JSON.stringify({
+                                      action: 'reset_to_global',
+                                      code: cmp.code,
+                                      clientScope: tabCClientId,
+                                      changeReason: 'Reset company override to Global Default from Tab C',
+                                    }),
+                                  });
+                                  const data = await res.json();
+                                  if (res.ok && data.ok) {
+                                    showToast(`${cmp.name} reset to Global Default`);
+                                    fetchComponents(true, tabCClientId);
+                                  } else {
+                                    showToast(data?.error || 'Failed to reset override');
+                                  }
+                                }}
+                              >
+                                Reset
+                              </Button>
+                            )}
+                          </div>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -3090,8 +3172,18 @@ export default function SalaryPage() {
                     <span className="text-[11px] text-amber-800">({monthCalendarMetrics.weeklyOffWeekdayNames.join(', ')})</span>
                   </span>
                   <span className="text-amber-300 hidden sm:inline">|</span>
-                  <span className="whitespace-nowrap">
+                  <span className="whitespace-nowrap flex items-center gap-1">
                     Scheduled Working Days: <strong className="font-mono text-indigo-900 font-bold">{monthCalendarMetrics.scheduledWorkingDays}</strong>
+                    <Badge
+                      variant="outline"
+                      className={`text-[9px] px-1 py-0 ${
+                        monthCalendarMetrics.isScheduledWorkingDaysManual
+                          ? 'bg-amber-100 text-amber-900 border-amber-300'
+                          : 'bg-white text-slate-600 border-slate-200'
+                      }`}
+                    >
+                      {monthCalendarMetrics.isScheduledWorkingDaysManual ? 'Manual' : 'Auto'}
+                    </Badge>
                   </span>
                 </div>
                 <Button
@@ -3360,9 +3452,9 @@ export default function SalaryPage() {
           )}
 
           {/* Tab D: Live Real-time Totals Bar */}
-          <div className="bg-slate-50/90 border border-slate-200 rounded-xl p-3 shadow-xs space-y-2">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 text-xs">
-              <div className="flex items-center gap-2">
+          <div className="bg-slate-50/90 border border-slate-200 rounded-xl p-4 shadow-xs space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
                 <Sparkles className="h-4 w-4 text-[#C5A46D]" />
                 <span className="font-bold text-[#14263F] uppercase tracking-wide">
                   Live Monthly Earnings Totals ({filteredGridRows.length} Employees)
@@ -3377,64 +3469,93 @@ export default function SalaryPage() {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-11 gap-2 text-xs">
-              <div className="bg-white p-2.5 rounded-lg border border-slate-200 flex flex-col justify-between min-h-[58px]">
-                <span className="text-[10px] text-slate-500 block">Earned Basic</span>
-                <span className="font-bold font-mono text-slate-800 text-xs">{formatINR(liveTabDTotals.sumBasic)}</span>
-              </div>
-              <div className="bg-white p-2.5 rounded-lg border border-slate-200 flex flex-col justify-between min-h-[58px]">
-                <span className="text-[10px] text-slate-500 block">Earned DA</span>
-                <span className="font-bold font-mono text-slate-800 text-xs">{formatINR(liveTabDTotals.sumDa)}</span>
-              </div>
-              <div className="bg-indigo-50/80 p-2.5 rounded-lg border border-indigo-200 shadow-xs flex flex-col justify-between min-h-[58px]">
-                <span className="text-[10px] text-indigo-700 font-semibold flex items-center justify-between gap-1">
-                  <span>Basic + DA</span>
-                  <Badge className="text-[8px] h-3.5 px-1 bg-indigo-600 text-white font-normal">Ref</Badge>
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 text-xs">
+              <div className="bg-white p-3.5 rounded-xl border border-slate-200 flex flex-col justify-between min-h-[72px] shadow-2xs">
+                <span className="text-[11px] font-medium text-slate-500 leading-snug">Earned Basic</span>
+                <span className="font-bold font-mono tabular-nums text-slate-800 text-sm sm:text-[15px] text-right whitespace-nowrap mt-1.5">
+                  {formatINR(liveTabDTotals.sumBasic)}
                 </span>
-                <span className="font-black font-mono text-indigo-900 text-xs">{formatINR(liveTabDTotals.sumBasicPlusDa)}</span>
               </div>
-              <div className="bg-white p-2.5 rounded-lg border border-slate-200 flex flex-col justify-between min-h-[58px]">
-                <span className="text-[10px] text-slate-500 block">Earned HRA</span>
-                <span className="font-bold font-mono text-slate-800 text-xs">{formatINR(liveTabDTotals.sumHra)}</span>
+              <div className="bg-white p-3.5 rounded-xl border border-slate-200 flex flex-col justify-between min-h-[72px] shadow-2xs">
+                <span className="text-[11px] font-medium text-slate-500 leading-snug">Earned DA</span>
+                <span className="font-bold font-mono tabular-nums text-slate-800 text-sm sm:text-[15px] text-right whitespace-nowrap mt-1.5">
+                  {formatINR(liveTabDTotals.sumDa)}
+                </span>
               </div>
-              <div className="bg-white p-2.5 rounded-lg border border-slate-200 flex flex-col justify-between min-h-[58px]">
-                <span className="text-[10px] text-slate-500 block">Earned Other</span>
-                <span className="font-bold font-mono text-slate-800 text-xs">{formatINR(liveTabDTotals.sumOther)}</span>
+              <div className="bg-indigo-50/80 p-3.5 rounded-xl border border-indigo-200 shadow-2xs flex flex-col justify-between min-h-[72px]">
+                <span className="text-[11px] text-indigo-700 font-semibold flex items-center justify-between gap-2 leading-snug">
+                  <span>Basic + DA</span>
+                  <Badge className="text-[9px] h-4 px-1.5 bg-indigo-600 text-white font-medium shrink-0">Reference</Badge>
+                </span>
+                <span className="font-black font-mono tabular-nums text-indigo-900 text-sm sm:text-[15px] text-right whitespace-nowrap mt-1.5">
+                  {formatINR(liveTabDTotals.sumBasicPlusDa)}
+                </span>
               </div>
-              <div className="bg-white p-2.5 rounded-lg border border-slate-200 flex flex-col justify-between min-h-[58px]">
-                <span className="text-[10px] text-slate-500 block">Earned EL</span>
-                <span className="font-bold font-mono text-slate-800 text-xs">{formatINR(liveTabDTotals.sumEl)}</span>
+              <div className="bg-white p-3.5 rounded-xl border border-slate-200 flex flex-col justify-between min-h-[72px] shadow-2xs">
+                <span className="text-[11px] font-medium text-slate-500 leading-snug">Earned HRA</span>
+                <span className="font-bold font-mono tabular-nums text-slate-800 text-sm sm:text-[15px] text-right whitespace-nowrap mt-1.5">
+                  {formatINR(liveTabDTotals.sumHra)}
+                </span>
               </div>
-              <div className="bg-white p-2.5 rounded-lg border border-slate-200 flex flex-col justify-between min-h-[58px]">
-                <span className="text-[10px] text-slate-500 block">Earned Conv.</span>
-                <span className="font-bold font-mono text-slate-800 text-xs">{formatINR(liveTabDTotals.sumConveyance)}</span>
+              <div className="bg-white p-3.5 rounded-xl border border-slate-200 flex flex-col justify-between min-h-[72px] shadow-2xs">
+                <span className="text-[11px] font-medium text-slate-500 leading-snug">Earned Other</span>
+                <span className="font-bold font-mono tabular-nums text-slate-800 text-sm sm:text-[15px] text-right whitespace-nowrap mt-1.5">
+                  {formatINR(liveTabDTotals.sumOther)}
+                </span>
               </div>
-              <div className="bg-amber-50/60 p-2.5 rounded-lg border border-amber-200 flex flex-col justify-between min-h-[58px]">
-                <span className="text-[10px] text-amber-800 block">Attendance Bonus</span>
-                <span className="font-bold font-mono text-amber-900 text-xs">{formatINR(liveTabDTotals.sumAttBonus)}</span>
+              <div className="bg-white p-3.5 rounded-xl border border-slate-200 flex flex-col justify-between min-h-[72px] shadow-2xs">
+                <span className="text-[11px] font-medium text-slate-500 leading-snug">Earned EL</span>
+                <span className="font-bold font-mono tabular-nums text-slate-800 text-sm sm:text-[15px] text-right whitespace-nowrap mt-1.5">
+                  {formatINR(liveTabDTotals.sumEl)}
+                </span>
               </div>
-              <div className="bg-amber-50/60 p-2.5 rounded-lg border border-amber-200 flex flex-col justify-between min-h-[58px]">
-                <span className="text-[10px] text-amber-800 block">Incentive Earnings</span>
-                <span className="font-bold font-mono text-amber-900 text-xs">{formatINR(liveTabDTotals.sumIncentive)}</span>
+              <div className="bg-white p-3.5 rounded-xl border border-slate-200 flex flex-col justify-between min-h-[72px] shadow-2xs">
+                <span className="text-[11px] font-medium text-slate-500 leading-snug">Earned Conveyance</span>
+                <span className="font-bold font-mono tabular-nums text-slate-800 text-sm sm:text-[15px] text-right whitespace-nowrap mt-1.5">
+                  {formatINR(liveTabDTotals.sumConveyance)}
+                </span>
               </div>
-              <div className="bg-amber-50/60 p-2.5 rounded-lg border border-amber-200 flex flex-col justify-between min-h-[58px]">
-                <span className="text-[10px] text-amber-800 block">Bonus 8.33%</span>
-                <span className="font-bold font-mono text-amber-900 text-xs">{formatINR(liveTabDTotals.sumBonus)}</span>
+              <div className="bg-amber-50/70 p-3.5 rounded-xl border border-amber-200 flex flex-col justify-between min-h-[72px] shadow-2xs">
+                <span className="text-[11px] font-medium text-amber-800 leading-snug">Attendance Bonus</span>
+                <span className="font-bold font-mono tabular-nums text-amber-950 text-sm sm:text-[15px] text-right whitespace-nowrap mt-1.5">
+                  {formatINR(liveTabDTotals.sumAttBonus)}
+                </span>
               </div>
-              <div className="bg-[#14263F] p-2.5 rounded-lg border border-[#14263F] text-white flex flex-col justify-between min-h-[58px]">
-                <span className="text-[10px] text-[#C5A46D] font-bold block uppercase tracking-wider">Grand Total</span>
-                <span className="font-black font-mono text-[#C5A46D] text-xs">{formatINR(liveTabDTotals.grandTotal)}</span>
+              <div className="bg-amber-50/70 p-3.5 rounded-xl border border-amber-200 flex flex-col justify-between min-h-[72px] shadow-2xs">
+                <span className="text-[11px] font-medium text-amber-800 leading-snug">Incentive Earnings</span>
+                <span className="font-bold font-mono tabular-nums text-amber-950 text-sm sm:text-[15px] text-right whitespace-nowrap mt-1.5">
+                  {formatINR(liveTabDTotals.sumIncentive)}
+                </span>
+              </div>
+              <div className="bg-amber-50/70 p-3.5 rounded-xl border border-amber-200 flex flex-col justify-between min-h-[72px] shadow-2xs">
+                <span className="text-[11px] font-medium text-amber-800 leading-snug">Bonus 8.33%</span>
+                <span className="font-bold font-mono tabular-nums text-amber-950 text-sm sm:text-[15px] text-right whitespace-nowrap mt-1.5">
+                  {formatINR(liveTabDTotals.sumBonus)}
+                </span>
+              </div>
+              <div className="bg-[#14263F] p-3.5 rounded-xl border border-[#14263F] text-white flex flex-col justify-between min-h-[72px] shadow-sm sm:col-span-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-[#C5A46D] font-bold uppercase tracking-wider leading-snug">
+                    Grand Total
+                  </span>
+                  <span className="text-[10px] text-slate-300 hidden sm:inline">
+                    Earned Salary + Additional Earnings
+                  </span>
+                </div>
+                <span className="font-black font-mono tabular-nums text-[#C5A46D] text-lg sm:text-xl text-right whitespace-nowrap mt-1">
+                  {formatINR(liveTabDTotals.grandTotal)}
+                </span>
               </div>
             </div>
           </div>
 
           {/* Editable Spreadsheet Table */}
           <div className="w-full max-w-full border rounded-xl overflow-hidden bg-white shadow-sm border-slate-200">
-            <div className="w-full overflow-x-auto max-h-[65vh] overflow-y-auto">
+            <div className="w-full overflow-x-auto max-h-[65vh] overflow-y-auto scroll-smooth">
               <table className="w-full text-xs border-collapse">
                 <thead className="sticky top-0 z-20 bg-slate-50 shadow-2xs">
                   <tr className="border-b text-[10px] uppercase font-bold tracking-wider">
-                    <th colSpan={2} className="py-1.5 px-3 text-left bg-slate-100 text-slate-700">
+                    <th colSpan={2} className="py-1.5 px-3 text-left bg-slate-100 text-slate-700 sticky left-0 z-30 border-r border-slate-200">
                       Employee Identity
                     </th>
                     <th colSpan={2} className="py-1.5 px-3 text-center bg-amber-100/80 text-amber-950 font-bold border-x border-amber-300">
@@ -3456,20 +3577,20 @@ export default function SalaryPage() {
 
                   <tr className="border-b bg-slate-50 border-slate-200 text-slate-700 font-semibold">
                     {/* Employee Identity */}
-                    <th className="py-2.5 px-2.5 text-left sticky left-0 bg-slate-50 z-30 w-[88px] min-w-[88px]">ERP ID</th>
-                    <th className="py-2.5 px-2.5 text-left sticky left-[88px] bg-slate-50 z-30 min-w-[165px] border-r border-slate-200 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)]">
+                    <th className="py-2.5 px-2.5 text-left sticky left-0 bg-slate-50 z-30 w-[92px] min-w-[92px] whitespace-nowrap">ERP ID</th>
+                    <th className="py-2.5 px-2.5 text-left sticky left-[92px] bg-slate-50 z-30 w-[200px] min-w-[200px] border-r border-slate-200 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)] whitespace-nowrap">
                       Employee Name
                     </th>
 
                     {/* Calculation Reference Inputs (read-only reference rates fetched from Tab B) */}
                     <th
-                      className="py-2.5 px-2 text-right min-w-[95px] bg-amber-50/80 text-amber-950 font-bold border-l border-amber-200"
+                      className="py-2.5 px-2.5 text-right min-w-[110px] bg-amber-50/80 text-amber-950 font-bold border-l border-amber-200 whitespace-nowrap"
                       title="Rate Per Day (₹) fetched from Tab B (read-only reference - not included in Total Actual or Total Earned)"
                     >
                       Rate/Day (₹)
                     </th>
                     <th
-                      className="py-2.5 px-2 text-right min-w-[105px] bg-blue-50/80 text-blue-950 font-bold border-l border-blue-200"
+                      className="py-2.5 px-2.5 text-right min-w-[115px] bg-blue-50/80 text-blue-950 font-bold border-l border-blue-200 whitespace-nowrap"
                       title="Incentive Rate Per Hour (₹) fetched from Tab B (read-only reference: (Basic + DA) / 26 / 8)"
                     >
                       Inc. Rate/Hr (₹)
@@ -3492,68 +3613,68 @@ export default function SalaryPage() {
                     <th className="py-2.5 px-2 text-center min-w-[70px] bg-amber-50/50 text-amber-950 font-bold" title="Incentive Hours (Separate input used for Incentive Calculation: Inc. Rate/Hr × Inc. Hours)">Inc. Hours</th>
 
                     {/* Earned Components */}
-                    <th className="py-2.5 px-2 text-right min-w-[130px] bg-blue-50/40 text-slate-700 font-bold border-l border-slate-200" title="Earned Basic (Auto Formula: Actual Basic / Sched. W.Days * Pay Days)">
+                    <th className="py-2.5 px-2.5 text-right min-w-[155px] bg-blue-50/40 text-slate-700 font-bold border-l border-slate-200 whitespace-nowrap" title="Earned Basic (Auto Formula: Actual Basic / Sched. W.Days * Pay Days)">
                       Earned Basic (₹)
                     </th>
-                    <th className="py-2.5 px-2 text-right min-w-[130px] bg-blue-50/40 text-slate-700 font-bold" title="Earned DA (Auto Formula: Actual DA / Sched. W.Days * Pay Days)">
+                    <th className="py-2.5 px-2.5 text-right min-w-[155px] bg-blue-50/40 text-slate-700 font-bold whitespace-nowrap" title="Earned DA (Auto Formula: Actual DA / Sched. W.Days * Pay Days)">
                       Earned DA (₹)
                     </th>
-                    <th className="py-2.5 px-2 text-right min-w-[140px] bg-indigo-50/60 text-indigo-950 font-bold" title="Auto Calculated Reference Subtotal (Basic + DA)">
+                    <th className="py-2.5 px-2.5 text-right min-w-[165px] bg-indigo-50/60 text-indigo-950 font-bold whitespace-nowrap" title="Auto Calculated Reference Subtotal (Basic + DA)">
                       Basic + DA (₹)
                     </th>
                     {tabDVisibleCodes.has('hra') && (
-                      <th className="py-2.5 px-2 text-right min-w-[125px] bg-blue-50/40 text-slate-700 font-bold">Earned HRA (₹)</th>
+                      <th className="py-2.5 px-2.5 text-right min-w-[140px] bg-blue-50/40 text-slate-700 font-bold whitespace-nowrap">Earned HRA (₹)</th>
                     )}
                     {tabDVisibleCodes.has('variable_transport') && (
                       <>
-                        <th className="py-2.5 px-2 text-right min-w-[120px] bg-slate-50 text-slate-600 font-bold" title="Actual Variable Transport Allowance (Read-only from Salary Master)">
+                        <th className="py-2.5 px-2.5 text-right min-w-[135px] bg-slate-50 text-slate-600 font-bold whitespace-nowrap" title="Actual Variable Transport Allowance (Read-only from Salary Master)">
                           Act. Var. Trans. (₹)
                         </th>
-                        <th className="py-2.5 px-2 text-right min-w-[130px] bg-blue-50/40 text-slate-700 font-bold" title="Earned Variable Transport: (Actual / Calendar Days) * Pay Days">
+                        <th className="py-2.5 px-2.5 text-right min-w-[155px] bg-blue-50/40 text-slate-700 font-bold whitespace-nowrap" title="Earned Variable Transport: (Actual / Calendar Days) * Pay Days">
                           Earn. Var. Trans. (₹)
                         </th>
                       </>
                     )}
                     {tabDVisibleCodes.has('washing_allowance') && (
                       <>
-                        <th className="py-2.5 px-2 text-right min-w-[115px] bg-slate-50 text-slate-600 font-bold" title="Actual Washing Allowance (Read-only from Salary Master)">
+                        <th className="py-2.5 px-2.5 text-right min-w-[130px] bg-slate-50 text-slate-600 font-bold whitespace-nowrap" title="Actual Washing Allowance (Read-only from Salary Master)">
                           Act. Washing (₹)
                         </th>
-                        <th className="py-2.5 px-2 text-right min-w-[125px] bg-blue-50/40 text-slate-700 font-bold" title="Earned Washing Allowance: ROUND((Actual / Calendar Days) * Pay Days, 0)">
+                        <th className="py-2.5 px-2.5 text-right min-w-[150px] bg-blue-50/40 text-slate-700 font-bold whitespace-nowrap" title="Earned Washing Allowance: ROUND((Actual / Calendar Days) * Pay Days, 0)">
                           Earn. Washing (₹)
                         </th>
                       </>
                     )}
                     {tabDVisibleCodes.has('other_allowance') && (
-                      <th className="py-2.5 px-2 text-right min-w-[145px] bg-blue-50/40 text-slate-700 font-bold" title="Earned Other Allowance (Auto Formula: Actual Other / Sched. W.Days * Pay Days)">
+                      <th className="py-2.5 px-2.5 text-right min-w-[165px] bg-blue-50/40 text-slate-700 font-bold whitespace-nowrap" title="Earned Other Allowance (Auto Formula: Actual Other / Sched. W.Days * Pay Days)">
                         Earned Other (₹)
                       </th>
                     )}
                     {tabDVisibleCodes.has('el_wages') && (
-                      <th className="py-2.5 px-2 text-right min-w-[125px] bg-blue-50/40 text-slate-700 font-bold" title="Earned EL Wages (Auto Formula: Actual EL / Sched. W.Days * Pay Days)">
+                      <th className="py-2.5 px-2.5 text-right min-w-[150px] bg-blue-50/40 text-slate-700 font-bold whitespace-nowrap" title="Earned EL Wages (Auto Formula: Actual EL / Sched. W.Days * Pay Days)">
                         Earned EL (₹)
                       </th>
                     )}
                     {tabDVisibleCodes.has('conveyance') && (
                       <>
-                        <th className="py-2.5 px-2 text-right min-w-[115px] bg-slate-50 text-slate-600 font-bold" title="Actual Conveyance Allowance (Read-only from Salary Master)">
+                        <th className="py-2.5 px-2.5 text-right min-w-[130px] bg-slate-50 text-slate-600 font-bold whitespace-nowrap" title="Actual Conveyance Allowance (Read-only from Salary Master)">
                           Actual Conv. (₹)
                         </th>
-                        <th className="py-2.5 px-2 text-right min-w-[125px] bg-blue-50/40 text-slate-700 font-bold" title="Earned Conveyance Allowance (Auto Formula: ROUND((Actual Conveyance / 30) * Pay Days, 0))">
+                        <th className="py-2.5 px-2.5 text-right min-w-[150px] bg-blue-50/40 text-slate-700 font-bold whitespace-nowrap" title="Earned Conveyance Allowance (Auto Formula: ROUND((Actual Conveyance / 30) * Pay Days, 0))">
                           Earned Conv. (₹)
                         </th>
                       </>
                     )}
 
                     {/* Additional Earnings */}
-                    <th className="py-2.5 px-2 text-right min-w-[150px] bg-amber-50/40 text-amber-900 font-bold border-l border-amber-200">Att. Bonus (₹)</th>
-                    <th className="py-2.5 px-2 text-right min-w-[150px] bg-amber-50/40 text-amber-900 font-bold" title="Incentive Earnings (Auto Formula: Incentive Rate Per Hr * Incentive Hours)">
+                    <th className="py-2.5 px-2.5 text-right min-w-[165px] bg-amber-50/40 text-amber-900 font-bold border-l border-amber-200 whitespace-nowrap">Att. Bonus (₹)</th>
+                    <th className="py-2.5 px-2.5 text-right min-w-[165px] bg-amber-50/40 text-amber-900 font-bold whitespace-nowrap" title="Incentive Earnings (Auto Formula: Incentive Rate Per Hr * Incentive Hours)">
                       Incentive (₹)
                     </th>
-                    <th className="py-2.5 px-2 text-right min-w-[155px] bg-amber-50/40 text-amber-900 font-bold">Bonus 8.33% (₹)</th>
+                    <th className="py-2.5 px-2.5 text-right min-w-[175px] bg-amber-50/40 text-amber-900 font-bold whitespace-nowrap">Bonus 8.33% (₹)</th>
 
                     {/* Totals, Status & Actions */}
-                    <th className="py-2.5 px-2 text-right min-w-[135px] bg-slate-100 font-black text-[#14263F] border-l border-slate-200">
+                    <th className="py-2.5 px-2.5 text-right min-w-[150px] bg-slate-100 font-black text-[#14263F] border-l border-slate-200 whitespace-nowrap">
                       Total (₹)
                     </th>
                     <th className="py-2.5 px-2 text-center min-w-[75px] bg-slate-50">Status</th>
@@ -3610,33 +3731,33 @@ export default function SalaryPage() {
                       return (
                         <tr
                           key={r.employeeId}
-                          className={`hover:bg-slate-50/80 transition-colors ${
+                          className={`group hover:bg-slate-50 transition-colors ${
                             r.isModified ? 'bg-amber-50/20' : ''
                           }`}
                         >
                           {/* ERP ID */}
-                          <td className="py-2 px-2.5 font-mono font-bold text-slate-800 sticky left-0 z-10 bg-white w-[88px] min-w-[88px]">
+                          <td className="py-2 px-2.5 font-mono font-bold text-slate-800 sticky left-0 z-10 bg-white group-hover:bg-slate-50 w-[92px] min-w-[92px] whitespace-nowrap">
                             {r.employeeCode}
                           </td>
 
                           {/* Employee Name & Role */}
-                          <td className="py-2 px-2.5 font-medium text-slate-900 sticky left-[88px] z-10 bg-white min-w-[165px] border-r border-slate-200 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)]">
-                            <div className="font-semibold text-slate-900">{r.employeeName}</div>
-                            <div className="text-[10px] text-slate-400 flex items-center gap-1">
-                              <span>{r.designation || 'Staff'}</span>
+                          <td className="py-2 px-2.5 font-medium text-slate-900 sticky left-[92px] z-10 bg-white group-hover:bg-slate-50 w-[200px] min-w-[200px] border-r border-slate-200 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.06)]">
+                            <div className="font-semibold text-slate-900 truncate" title={r.employeeName}>{r.employeeName}</div>
+                            <div className="text-[10px] text-slate-400 flex items-center gap-1 whitespace-nowrap">
+                              <span className="truncate max-w-[75px]">{r.designation || 'Staff'}</span>
                               <span>•</span>
-                              <span className="font-mono">Master: {formatINR(r.totalActual)}</span>
+                              <span className="font-mono tabular-nums">Master: {formatINR(r.totalActual)}</span>
                             </div>
                           </td>
 
                           {/* Calculation Reference Inputs (read-only reference rates fetched from Tab B) */}
                           {/* Rate Per Day */}
-                          <td className="py-2 px-2 text-right font-mono font-bold text-amber-950 bg-amber-50/50 border-l border-amber-200/80">
+                          <td className="py-2 px-2.5 text-right font-mono tabular-nums font-bold text-amber-950 bg-amber-50/50 border-l border-amber-200/80 whitespace-nowrap min-w-[110px]">
                             {formatINR(r.ratePerDay || 0)}
                           </td>
 
                           {/* Incentive Rate Per Hour */}
-                          <td className="py-2 px-2 text-right font-mono font-bold text-blue-950 bg-blue-50/50 border-l border-blue-200/80">
+                          <td className="py-2 px-2.5 text-right font-mono tabular-nums font-bold text-blue-950 bg-blue-50/50 border-l border-blue-200/80 whitespace-nowrap min-w-[115px]">
                             {formatINR(r.incentiveRatePerHour || 0)}
                           </td>
 
@@ -3698,52 +3819,51 @@ export default function SalaryPage() {
                           </td>
 
                           {/* Incentive Hours Input */}
-                          <td className="py-1.5 px-2 text-center min-w-[70px]">
+                          <td className="py-1.5 px-2 text-center min-w-[76px]">
                             <Input
                               type="number"
-                              min="0"
                               step="0.5"
                               value={r.incentiveHours}
                               placeholder={r.otHours > 0 ? String(r.otHours) : '0'}
                               onChange={(e) => handleGridCellChange(r.employeeId, 'incentiveHours', e.target.value)}
-                              className="h-8 w-16 text-center font-mono text-xs mx-auto border-amber-300 focus:border-amber-500 bg-white shadow-2xs font-semibold text-amber-950"
+                              className="h-8 w-16 text-center font-mono tabular-nums text-xs mx-auto border-amber-300 focus:border-amber-500 bg-white shadow-2xs font-semibold text-amber-950"
                               title="Incentive Hours (Separate input used for Incentive Calculation: Inc. Rate/Hr × Inc. Hours)"
                             />
                           </td>
 
                           {/* Earned Basic (Auto-Calculated Read-Only Formula) */}
-                          <td className="py-1.5 px-2 bg-blue-50/10 min-w-[130px]">
-                            <div className="h-8 px-2.5 rounded-md border border-slate-200 bg-slate-50/70 flex items-center justify-between text-slate-800 font-mono font-bold text-xs shadow-2xs">
-                              <span className="text-[9px] px-1 py-0.5 bg-indigo-50 border border-indigo-200 text-indigo-700 font-semibold rounded">Auto</span>
-                              <span className="text-right flex-1 ml-1.5">{formatINR(numBasic)}</span>
+                          <td className="py-1.5 px-2.5 bg-blue-50/10 min-w-[155px]">
+                            <div className="h-8 px-2.5 rounded-md border border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2 text-slate-800 font-mono tabular-nums font-bold text-xs shadow-2xs whitespace-nowrap">
+                              <span className="text-[9px] px-1 py-0.5 bg-indigo-50 border border-indigo-200 text-indigo-700 font-semibold rounded shrink-0">Auto</span>
+                              <span className="text-right flex-1">{formatINR(numBasic)}</span>
                             </div>
                           </td>
 
                           {/* Earned DA (Auto-Calculated Read-Only Formula) */}
-                          <td className="py-1.5 px-2 bg-blue-50/10 min-w-[130px]">
-                            <div className="h-8 px-2.5 rounded-md border border-slate-200 bg-slate-50/70 flex items-center justify-between text-slate-800 font-mono font-bold text-xs shadow-2xs">
-                              <span className="text-[9px] px-1 py-0.5 bg-indigo-50 border border-indigo-200 text-indigo-700 font-semibold rounded">Auto</span>
-                              <span className="text-right flex-1 ml-1.5">{formatINR(numDa)}</span>
+                          <td className="py-1.5 px-2.5 bg-blue-50/10 min-w-[155px]">
+                            <div className="h-8 px-2.5 rounded-md border border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2 text-slate-800 font-mono tabular-nums font-bold text-xs shadow-2xs whitespace-nowrap">
+                              <span className="text-[9px] px-1 py-0.5 bg-indigo-50 border border-indigo-200 text-indigo-700 font-semibold rounded shrink-0">Auto</span>
+                              <span className="text-right flex-1">{formatINR(numDa)}</span>
                             </div>
                           </td>
 
                           {/* Earned Basic + DA (Auto-Calculated Read-Only Subtotal) */}
-                          <td className="py-1.5 px-2 bg-indigo-50/30 min-w-[140px]">
-                            <div className="h-8 px-2.5 rounded-md border border-indigo-200 bg-indigo-50/70 flex items-center justify-between text-indigo-950 font-mono font-bold text-xs shadow-2xs">
-                              <span className="text-[9px] px-1 py-0.5 bg-indigo-600 text-white font-medium rounded">Auto</span>
-                              <span className="text-right flex-1 ml-1.5">{formatINR(rowBasicPlusDa)}</span>
+                          <td className="py-1.5 px-2.5 bg-indigo-50/30 min-w-[165px]">
+                            <div className="h-8 px-2.5 rounded-md border border-indigo-200 bg-indigo-50/70 flex items-center justify-between gap-2 text-indigo-950 font-mono tabular-nums font-bold text-xs shadow-2xs whitespace-nowrap">
+                              <span className="text-[9px] px-1 py-0.5 bg-indigo-600 text-white font-medium rounded shrink-0">Auto</span>
+                              <span className="text-right flex-1">{formatINR(rowBasicPlusDa)}</span>
                             </div>
                           </td>
 
                           {/* Earned HRA Input */}
                           {tabDVisibleCodes.has('hra') && (
-                            <td className="py-1.5 px-2 bg-blue-50/10 min-w-[125px]">
+                            <td className="py-1.5 px-2.5 bg-blue-50/10 min-w-[140px]">
                               {hasRowCfg('hra', numHra) ? (
                                 <Input
                                   type="number"
                                   min="0"
                                   step="any"
-                                  className="h-8 text-xs font-mono font-bold text-right border-slate-200 bg-white"
+                                  className="h-8 text-xs font-mono tabular-nums font-bold text-right border-slate-200 bg-white"
                                   placeholder={formatINR(r.actualHra)}
                                   value={r.earnedHra}
                                   onChange={(e) =>
@@ -3751,7 +3871,7 @@ export default function SalaryPage() {
                                   }
                                 />
                               ) : (
-                                <div className="text-right font-mono text-xs text-slate-400 pr-2">—</div>
+                                <div className="text-right font-mono tabular-nums text-xs text-slate-400 pr-2">—</div>
                               )}
                             </td>
                           )}
@@ -3759,19 +3879,19 @@ export default function SalaryPage() {
                           {/* Actual & Earned Variable Transport Allowance */}
                           {tabDVisibleCodes.has('variable_transport') && (
                             <>
-                              <td className="py-1.5 px-2 bg-slate-50/60 min-w-[120px] text-right font-mono text-xs text-slate-700 font-semibold">
+                              <td className="py-1.5 px-2.5 bg-slate-50/60 min-w-[135px] text-right font-mono tabular-nums text-xs text-slate-700 font-semibold whitespace-nowrap">
                                 {hasRowCfg('variable_transport', r.actualVariableTransport || 0)
                                   ? formatINR(r.actualVariableTransport || 0)
                                   : '—'}
                               </td>
-                              <td className="py-1.5 px-2 bg-blue-50/10 min-w-[130px]">
+                              <td className="py-1.5 px-2.5 bg-blue-50/10 min-w-[155px]">
                                 {hasRowCfg('variable_transport', r.actualVariableTransport || 0) ? (
-                                  <div className="h-8 px-2.5 rounded-md border border-slate-200 bg-slate-50/70 flex items-center justify-between text-slate-800 font-mono font-bold text-xs shadow-2xs">
-                                    <span className="text-[9px] px-1 py-0.5 bg-indigo-50 border border-indigo-200 text-indigo-700 font-semibold rounded">Auto</span>
-                                    <span className="text-right flex-1 ml-1.5">{formatINR(numVarTransport)}</span>
+                                  <div className="h-8 px-2.5 rounded-md border border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2 text-slate-800 font-mono tabular-nums font-bold text-xs shadow-2xs whitespace-nowrap">
+                                    <span className="text-[9px] px-1 py-0.5 bg-indigo-50 border border-indigo-200 text-indigo-700 font-semibold rounded shrink-0">Auto</span>
+                                    <span className="text-right flex-1">{formatINR(numVarTransport)}</span>
                                   </div>
                                 ) : (
-                                  <div className="text-right font-mono text-xs text-slate-400 pr-2">—</div>
+                                  <div className="text-right font-mono tabular-nums text-xs text-slate-400 pr-2">—</div>
                                 )}
                               </td>
                             </>
@@ -3780,19 +3900,19 @@ export default function SalaryPage() {
                           {/* Actual & Earned Washing Allowance */}
                           {tabDVisibleCodes.has('washing_allowance') && (
                             <>
-                              <td className="py-1.5 px-2 bg-slate-50/60 min-w-[115px] text-right font-mono text-xs text-slate-700 font-semibold">
+                              <td className="py-1.5 px-2.5 bg-slate-50/60 min-w-[130px] text-right font-mono tabular-nums text-xs text-slate-700 font-semibold whitespace-nowrap">
                                 {hasRowCfg('washing_allowance', r.actualWashingAllowance || 0)
                                   ? formatINR(r.actualWashingAllowance || 0)
                                   : '—'}
                               </td>
-                              <td className="py-1.5 px-2 bg-blue-50/10 min-w-[125px]">
+                              <td className="py-1.5 px-2.5 bg-blue-50/10 min-w-[150px]">
                                 {hasRowCfg('washing_allowance', r.actualWashingAllowance || 0) ? (
-                                  <div className="h-8 px-2.5 rounded-md border border-slate-200 bg-slate-50/70 flex items-center justify-between text-slate-800 font-mono font-bold text-xs shadow-2xs">
-                                    <span className="text-[9px] px-1 py-0.5 bg-indigo-50 border border-indigo-200 text-indigo-700 font-semibold rounded">Auto</span>
-                                    <span className="text-right flex-1 ml-1.5">{formatINR(numWashing)}</span>
+                                  <div className="h-8 px-2.5 rounded-md border border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2 text-slate-800 font-mono tabular-nums font-bold text-xs shadow-2xs whitespace-nowrap">
+                                    <span className="text-[9px] px-1 py-0.5 bg-indigo-50 border border-indigo-200 text-indigo-700 font-semibold rounded shrink-0">Auto</span>
+                                    <span className="text-right flex-1">{formatINR(numWashing)}</span>
                                   </div>
                                 ) : (
-                                  <div className="text-right font-mono text-xs text-slate-400 pr-2">—</div>
+                                  <div className="text-right font-mono tabular-nums text-xs text-slate-400 pr-2">—</div>
                                 )}
                               </td>
                             </>
@@ -3800,14 +3920,14 @@ export default function SalaryPage() {
 
                           {/* Earned Other Allowance (Auto-Calculated Formula with Authorized Override) */}
                           {tabDVisibleCodes.has('other_allowance') && (
-                            <td className="py-1.5 px-2 bg-blue-50/10 min-w-[145px]">
+                            <td className="py-1.5 px-2.5 bg-blue-50/10 min-w-[165px]">
                               {hasRowCfg('other_allowance', numOther) ? (
                                 <div className="flex items-center gap-1.5 justify-end">
                                   <Input
                                     type="number"
                                     min="0"
                                     step="any"
-                                    className="h-8 text-xs font-mono font-bold text-right border-slate-200 bg-white flex-1 min-w-[80px]"
+                                    className="h-8 text-xs font-mono tabular-nums font-bold text-right border-slate-200 bg-white flex-1 min-w-[95px]"
                                     placeholder={formatINR(r.actualOther)}
                                     value={r.earnedOther}
                                     onChange={(e) =>
@@ -3835,21 +3955,21 @@ export default function SalaryPage() {
                                   )}
                                 </div>
                               ) : (
-                                <div className="text-right font-mono text-xs text-slate-400 pr-2">—</div>
+                                <div className="text-right font-mono tabular-nums text-xs text-slate-400 pr-2">—</div>
                               )}
                             </td>
                           )}
 
                           {/* Earned EL Wages (Auto-Calculated Read-Only Formula) */}
                           {tabDVisibleCodes.has('el_wages') && (
-                            <td className="py-1.5 px-2 bg-blue-50/10 min-w-[125px]">
+                            <td className="py-1.5 px-2.5 bg-blue-50/10 min-w-[150px]">
                               {hasRowCfg('el_wages', numEl) ? (
-                                <div className="h-8 px-2.5 rounded-md border border-slate-200 bg-slate-50/70 flex items-center justify-between text-slate-800 font-mono font-bold text-xs shadow-2xs">
-                                  <span className="text-[9px] px-1 py-0.5 bg-indigo-50 border border-indigo-200 text-indigo-700 font-semibold rounded">Auto</span>
-                                  <span className="text-right flex-1 ml-1.5">{formatINR(numEl)}</span>
+                                <div className="h-8 px-2.5 rounded-md border border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2 text-slate-800 font-mono tabular-nums font-bold text-xs shadow-2xs whitespace-nowrap">
+                                  <span className="text-[9px] px-1 py-0.5 bg-indigo-50 border border-indigo-200 text-indigo-700 font-semibold rounded shrink-0">Auto</span>
+                                  <span className="text-right flex-1">{formatINR(numEl)}</span>
                                 </div>
                               ) : (
-                                <div className="text-right font-mono text-xs text-slate-400 pr-2">—</div>
+                                <div className="text-right font-mono tabular-nums text-xs text-slate-400 pr-2">—</div>
                               )}
                             </td>
                           )}
@@ -3857,32 +3977,32 @@ export default function SalaryPage() {
                           {/* Actual & Earned Conveyance */}
                           {tabDVisibleCodes.has('conveyance') && (
                             <>
-                              <td className="py-1.5 px-2 bg-slate-50/60 min-w-[115px] text-right font-mono text-xs text-slate-700 font-semibold">
+                              <td className="py-1.5 px-2.5 bg-slate-50/60 min-w-[130px] text-right font-mono tabular-nums text-xs text-slate-700 font-semibold whitespace-nowrap">
                                 {hasRowCfg('conveyance', r.actualConveyance || 0)
                                   ? formatINR(r.actualConveyance || 0)
                                   : '—'}
                               </td>
-                              <td className="py-1.5 px-2 bg-blue-50/10 min-w-[125px]">
+                              <td className="py-1.5 px-2.5 bg-blue-50/10 min-w-[150px]">
                                 {hasRowCfg('conveyance', r.actualConveyance || 0) ? (
-                                  <div className="h-8 px-2.5 rounded-md border border-slate-200 bg-slate-50/70 flex items-center justify-between text-slate-800 font-mono font-bold text-xs shadow-2xs">
-                                    <span className="text-[9px] px-1 py-0.5 bg-indigo-50 border border-indigo-200 text-indigo-700 font-semibold rounded">Auto</span>
-                                    <span className="text-right flex-1 ml-1.5">{formatINR(numConveyance)}</span>
+                                  <div className="h-8 px-2.5 rounded-md border border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2 text-slate-800 font-mono tabular-nums font-bold text-xs shadow-2xs whitespace-nowrap">
+                                    <span className="text-[9px] px-1 py-0.5 bg-indigo-50 border border-indigo-200 text-indigo-700 font-semibold rounded shrink-0">Auto</span>
+                                    <span className="text-right flex-1">{formatINR(numConveyance)}</span>
                                   </div>
                                 ) : (
-                                  <div className="text-right font-mono text-xs text-slate-400 pr-2">—</div>
+                                  <div className="text-right font-mono tabular-nums text-xs text-slate-400 pr-2">—</div>
                                 )}
                               </td>
                             </>
                           )}
 
                           {/* Attendance Bonus Input */}
-                          <td className="py-1.5 px-2 bg-amber-50/10 min-w-[150px]">
+                          <td className="py-1.5 px-2.5 bg-amber-50/10 min-w-[165px]">
                             <div className="flex items-center gap-1.5 justify-end">
                               <Input
                                 type="number"
                                 min="0"
                                 step="any"
-                                className="h-8 text-xs font-mono font-bold text-right border-slate-200 bg-white flex-1 min-w-[80px]"
+                                className="h-8 text-xs font-mono tabular-nums font-bold text-right border-slate-200 bg-white flex-1 min-w-[95px]"
                                 placeholder="0"
                                 value={r.attendanceBonus}
                                 onChange={(e) =>
@@ -3912,21 +4032,21 @@ export default function SalaryPage() {
                           </td>
 
                           {/* Incentive (Auto-Calculated Read-Only Formula) */}
-                          <td className="py-1.5 px-2 bg-amber-50/10 min-w-[150px]">
-                            <div className="h-8 px-2.5 rounded-md border border-amber-200 bg-amber-50/50 flex items-center justify-between text-amber-950 font-mono font-bold text-xs shadow-2xs">
-                              <span className="text-[9px] px-1 py-0.5 bg-indigo-50 border border-indigo-200 text-indigo-700 font-semibold rounded">Auto</span>
-                              <span className="text-right flex-1 ml-1.5">{formatINR(numIncentive)}</span>
+                          <td className="py-1.5 px-2.5 bg-amber-50/10 min-w-[165px]">
+                            <div className="h-8 px-2.5 rounded-md border border-amber-200 bg-amber-50/50 flex items-center justify-between gap-2 text-amber-950 font-mono tabular-nums font-bold text-xs shadow-2xs whitespace-nowrap">
+                              <span className="text-[9px] px-1 py-0.5 bg-indigo-50 border border-indigo-200 text-indigo-700 font-semibold rounded shrink-0">Auto</span>
+                              <span className="text-right flex-1">{formatINR(numIncentive)}</span>
                             </div>
                           </td>
 
                           {/* Bonus 8.33% Input */}
-                          <td className="py-1.5 px-2 bg-amber-50/10 min-w-[155px]">
+                          <td className="py-1.5 px-2.5 bg-amber-50/10 min-w-[175px]">
                             <div className="flex items-center gap-1.5 justify-end">
                               <Input
                                 type="number"
                                 min="0"
                                 step="any"
-                                className="h-8 text-xs font-mono font-bold text-right border-slate-200 bg-white flex-1 min-w-[85px]"
+                                className="h-8 text-xs font-mono tabular-nums font-bold text-right border-slate-200 bg-white flex-1 min-w-[100px]"
                                 placeholder="0"
                                 value={r.bonus}
                                 onChange={(e) =>
@@ -3956,7 +4076,7 @@ export default function SalaryPage() {
                           </td>
 
                           {/* Row Total Earnings (Auto-Sum without double counting) */}
-                          <td className="py-2 px-2 text-right font-mono font-black text-xs text-[#14263F] bg-slate-100/70 min-w-[135px]">
+                          <td className="py-2 px-2.5 text-right font-mono tabular-nums font-black text-xs text-[#14263F] bg-slate-100/70 min-w-[150px] whitespace-nowrap">
                             {formatINR(totalRowEarned)}
                           </td>
 
@@ -5088,9 +5208,18 @@ export default function SalaryPage() {
           onOpenChange={setConfigModalOpen}
           componentDef={configuringComponent}
           allComponents={components}
-          onSaved={() => {
+          clients={clients}
+          initialClientScope={tabCClientId}
+          selectedMonth={selectedMonth}
+          userRole={userDoc?.role}
+          onSaved={(savedScope) => {
+            const nextScope = savedScope || tabCClientId || 'all';
+            if (nextScope !== tabCClientId) {
+              tabCManualSelectionRef.current = true;
+              setTabCClientId(nextScope);
+            }
             showToast('Salary component configuration saved!');
-            fetchComponents(true);
+            fetchComponents(true, nextScope);
           }}
         />
       )}
@@ -5130,9 +5259,11 @@ export default function SalaryPage() {
           selectedMonth={selectedMonth}
           weeklyOffDays={weeklyOffDays}
           payrollSalaryDivisor={payrollSalaryDivisor}
-          onSave={async (days, divisor) => {
+          manualScheduledWorkingDays={manualScheduledWorkingDays}
+          onSave={async (days, divisor, manualSchedWd) => {
             setWeeklyOffDays(days);
             setPayrollSalaryDivisor(divisor ?? null);
+            setManualScheduledWorkingDays(manualSchedWd ?? null);
             try {
               if (selectedClientId && selectedClientId !== 'all') {
                 const res = await fetch('/api/v1/attendance/calendar', {
@@ -5143,6 +5274,7 @@ export default function SalaryPage() {
                     clientId: selectedClientId,
                     weeklyOffWeekdays: days,
                     payrollSalaryDivisor: divisor ?? null,
+                    manualScheduledWorkingDays: manualSchedWd ?? null,
                   }),
                 });
                 const json = await res.json().catch(() => null);
@@ -5153,7 +5285,8 @@ export default function SalaryPage() {
                 refreshAll(true);
               }
               const divText = divisor && divisor > 0 ? ` · Salary Divisor: ${divisor}` : '';
-              showToast(`Work calendar updated: ${days.map((d) => WEEKDAY_NAMES[d]).join(', ')} configured as weekly off${divText}.`);
+              const manualText = manualSchedWd && manualSchedWd > 0 ? ` · Manual Working Days: ${manualSchedWd}` : '';
+              showToast(`Work calendar updated: ${days.map((d) => WEEKDAY_NAMES[d]).join(', ')} configured as weekly off${divText}${manualText}.`);
             } catch {
               showToast('Failed to save work calendar configuration');
             }

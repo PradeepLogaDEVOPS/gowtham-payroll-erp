@@ -229,8 +229,10 @@ export class EarningsEngine {
         remarks = '',
       } = item;
 
-      // Validate inputs: reject negative amounts
+      // Validate inputs: reject negative amounts on non-adjustment components (incentive/incentiveHours may be signed)
       if (
+        !Number.isFinite(incentive) ||
+        !Number.isFinite(incentiveHours) ||
         earnedBasic < 0 ||
         earnedDa < 0 ||
         earnedHra < 0 ||
@@ -238,9 +240,7 @@ export class EarningsEngine {
         earnedElWages < 0 ||
         earnedConveyance < 0 ||
         attendanceBonus < 0 ||
-        incentive < 0 ||
-        bonus < 0 ||
-        incentiveHours < 0
+        bonus < 0
       ) {
         throw new Error(
           `Validation Error: Negative earnings inputs are not permitted for Employee ID ${employeeId}. All amounts must be >= 0.`
@@ -661,7 +661,6 @@ export class EarningsEngine {
         rec.earned_other_allowance_paise < 0 ||
         rec.earned_el_wages_paise < 0 ||
         rec.attendance_bonus_paise < 0 ||
-        rec.incentive_paise < 0 ||
         rec.bonus_paise < 0 ||
         rec.total_earnings_paise < 0;
 
@@ -1073,6 +1072,8 @@ export class EarningsEngine {
         }
       }
       const empScheduledWorkingDays = empMonthCal.scheduledWorkingDays;
+      const rateFormula = await formulaEngine.getActiveFormula('rate_per_day', month, emp.current_client_id);
+      const incFormula = await formulaEngine.getActiveFormula('incentive_rate_per_hour', month, emp.current_client_id);
       const dynamicRates = calculateReferenceRates({
         actualBasic,
         actualDa,
@@ -1082,17 +1083,21 @@ export class EarningsEngine {
         actualElWages,
         totalActual: totalActualEarnings,
         scheduledWorkingDays: empScheduledWorkingDays,
+        ratePerDayFormula: rateFormula?.formulaText,
+        incentiveRateFormula: incFormula?.formulaText,
       });
-      const ratePerDay =
-        saved?.rate_per_day_paise && saved.rate_per_day_paise > 0
-          ? saved.rate_per_day_paise / 100
-          : dynamicRates.ratePerDay;
-      const incentiveRatePerHour =
-        saved?.incentive_rate_per_hour_paise && saved.incentive_rate_per_hour_paise > 0
-          ? saved.incentive_rate_per_hour_paise / 100
-          : dynamicRates.incentiveRatePerHour;
+      const ratePerDay = rateFormula?.formulaText
+        ? dynamicRates.ratePerDay
+        : saved?.rate_per_day_paise && saved.rate_per_day_paise > 0
+        ? saved.rate_per_day_paise / 100
+        : dynamicRates.ratePerDay;
+      const incentiveRatePerHour = incFormula?.formulaText
+        ? dynamicRates.incentiveRatePerHour
+        : saved?.incentive_rate_per_hour_paise && saved.incentive_rate_per_hour_paise > 0
+        ? saved.incentive_rate_per_hour_paise / 100
+        : dynamicRates.incentiveRatePerHour;
       let incentiveHours = 0;
-      if (saved && saved.incentive_hours !== undefined && saved.incentive_hours !== null && Number(saved.incentive_hours) > 0) {
+      if (saved && saved.incentive_hours !== undefined && saved.incentive_hours !== null && Number(saved.incentive_hours) !== 0) {
         incentiveHours = Number(saved.incentive_hours);
       } else {
         incentiveHours = otHours;

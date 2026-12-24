@@ -429,6 +429,11 @@ export async function GET(request: NextRequest) {
       draft_runs: number;
       failed_runs: number;
       cancelled_runs: number;
+      draft_amount_paise: number;
+      pending_workflow_runs: number;
+      pending_amount_paise: number;
+      completed_amount_paise: number;
+      completed_emp_count: number;
     }>(
       {
         sql: `SELECT
@@ -449,7 +454,12 @@ export async function GET(request: NextRequest) {
                 COALESCE(SUM(CASE WHEN status IN ('finalized', 'locked', 'paid') THEN 1 ELSE 0 END), 0) as completed_runs,
                 COALESCE(SUM(CASE WHEN status IN ('draft', 'validationRequired', 'readyForReview', 'processing') THEN 1 ELSE 0 END), 0) as draft_runs,
                 COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0) as failed_runs,
-                COALESCE(SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END), 0) as cancelled_runs
+                COALESCE(SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END), 0) as cancelled_runs,
+                COALESCE(SUM(CASE WHEN status = 'draft' THEN total_net_payable_paise ELSE 0 END), 0) as draft_amount_paise,
+                COALESCE(SUM(CASE WHEN status IN ('validationRequired', 'readyForReview', 'processing') THEN 1 ELSE 0 END), 0) as pending_workflow_runs,
+                COALESCE(SUM(CASE WHEN status IN ('validationRequired', 'readyForReview', 'processing') THEN total_net_payable_paise ELSE 0 END), 0) as pending_amount_paise,
+                COALESCE(SUM(CASE WHEN status IN ('finalized', 'locked', 'paid') THEN total_net_payable_paise ELSE 0 END), 0) as completed_amount_paise,
+                COALESCE(SUM(CASE WHEN status IN ('finalized', 'locked', 'paid') THEN employee_count ELSE 0 END), 0) as completed_emp_count
               FROM payroll_runs
               WHERE payroll_period = ?${fPrAnd.clause}`,
         args: [period, ...fPrAnd.args],
@@ -580,14 +590,77 @@ export async function GET(request: NextRequest) {
       client
     );
 
-    const [payrollAgg, allPeriodPayrollAgg, payslipDetailAgg, allClientsList, attAgg, latestInPeriodRow] = await Promise.all([
+    const pedSnapshotsQuery = queryAll<{
+      status: string;
+      snapshot_json: string | null;
+      earned_gross_paise: number;
+      total_deductions_paise: number;
+      net_payable_paise: number;
+    }>(
+      {
+        sql: `SELECT pr.status, ped.snapshot_json, ped.earned_gross_paise, ped.total_deductions_paise, ped.net_payable_paise
+              FROM payroll_employee_details ped
+              JOIN payroll_runs pr ON ped.payroll_run_id = pr.id
+              WHERE pr.payroll_period = ? AND pr.status NOT IN ('cancelled', 'deleted')${fPedAnd.clause}`,
+        args: [period, ...fPedAnd.args],
+      },
+      client
+    );
+
+    const [
+      payrollAgg,
+      allPeriodPayrollAgg,
+      payslipDetailAgg,
+      allClientsList,
+      attAgg,
+      latestInPeriodRow,
+      pedSnapshots,
+    ] = await Promise.all([
       payrollAggQuery,
       allPeriodPayrollAggQuery,
       payslipDetailQuery,
       allClientsQuery,
       attAggQuery,
       latestInPeriodQuery,
+      pedSnapshotsQuery,
     ]);
+
+    let pfApplicableCount = 0;
+    let esiApplicableCount = 0;
+    try {
+      const compRes = await queryOne<{ pf_app: number; esi_app: number }>(
+        {
+          sql: `SELECT
+                  COALESCE(SUM(CASE WHEN COALESCE(e.pf_applicable, c.default_pf_applicable, 0) = 1 THEN 1 ELSE 0 END), 0) as pf_app,
+                  COALESCE(SUM(CASE WHEN COALESCE(e.esi_applicable, c.default_esi_applicable, 0) = 1 THEN 1 ELSE 0 END), 0) as esi_app
+                FROM employees e
+                LEFT JOIN client_companies c ON e.current_client_id = c.id
+                WHERE ${periodEmpEligibilityAliasClause}${fEmpSalAnd.clause}`,
+          args: [periodEnd, periodStart, ...fEmpSalAnd.args],
+        },
+        client
+      );
+      pfApplicableCount = Number(compRes?.pf_app || 0);
+      esiApplicableCount = Number(compRes?.esi_app || 0);
+    } catch {
+      try {
+        const compRes = await queryOne<{ pf_app: number; esi_app: number }>(
+          {
+            sql: `SELECT
+                    COALESCE(SUM(CASE WHEN COALESCE(e.pf_applicable, 0) = 1 THEN 1 ELSE 0 END), 0) as pf_app,
+                    COALESCE(SUM(CASE WHEN COALESCE(e.esi_applicable, 0) = 1 THEN 1 ELSE 0 END), 0) as esi_app
+                  FROM employees e
+                  WHERE ${periodEmpEligibilityAliasClause}${fEmpSalAnd.clause}`,
+            args: [periodEnd, periodStart, ...fEmpSalAnd.args],
+          },
+          client
+        );
+        pfApplicableCount = Number(compRes?.pf_app || 0);
+        esiApplicableCount = Number(compRes?.esi_app || 0);
+      } catch {
+        // Minimal schema without pf_applicable / esi_applicable columns
+      }
+    }
 
     let payrollStatus: string | null = null;
     if (payrollAgg && payrollAgg.run_count > 0) {
@@ -752,6 +825,114 @@ export async function GET(request: NextRequest) {
         : (payrollAgg?.payslips_generated ?? 0);
     const payslipsPending = Math.max(0, payslipsEligible - payslipsGenerated);
 
+    // Aggregate Payroll Financial Summary from existing snapshots (no recalculation)
+    let finBasic = 0;
+    let finDa = 0;
+    let finHra = 0;
+    let finConveyance = 0;
+    let finOther = 0;
+    let finVarTransport = 0;
+    let finWashing = 0;
+    let finPf = 0;
+    let finEsi = 0;
+    let finOtherDed = 0;
+    let finGross = 0;
+    let finTotalDed = 0;
+    let finNet = 0;
+    const configuredCompSet = new Set<string>();
+
+    for (const row of pedSnapshots) {
+      let snap: any = null;
+      if (row.snapshot_json) {
+        try { snap = JSON.parse(row.snapshot_json); } catch {}
+      }
+      if (snap) {
+        const b = Number(snap.earnedBasic || 0);
+        const d = Number(snap.earnedDa || 0);
+        const h = Number(snap.earnedHra || 0);
+        const c = Number(snap.earnedConveyance || 0);
+        const o = Number(snap.earnedOtherAllowance || 0) + Number(snap.earnedElWages || 0) + Number(snap.incentiveEarnings || 0) + Number(snap.attendanceBonus || 0) + Number(snap.bonus833 || 0);
+        const vt = Number(snap.earnedVariableTransport || 0);
+        const wa = Number(snap.earnedWashingAllowance || 0);
+        const pf = Number(snap.empPf || 0);
+        const esi = Number(snap.empEsi || 0);
+        const td = Number(snap.totalDeductions || 0);
+        const od = Math.max(0, td - pf - esi);
+        finBasic += b;
+        finDa += d;
+        finHra += h;
+        finConveyance += c;
+        finOther += o;
+        finVarTransport += vt;
+        finWashing += wa;
+        finPf += pf;
+        finEsi += esi;
+        finOtherDed += od;
+        finGross += Number(snap.totalEarnings ?? (row.earned_gross_paise / 100));
+        finTotalDed += td;
+        finNet += Number(snap.netPay ?? (row.net_payable_paise / 100));
+
+        if (Array.isArray(snap.configuredComponents)) {
+          for (const code of snap.configuredComponents) configuredCompSet.add(code);
+        }
+        if (b > 0) configuredCompSet.add('basic');
+        if (d > 0) configuredCompSet.add('da');
+        if (h > 0) configuredCompSet.add('hra');
+        if (c > 0) configuredCompSet.add('conveyance');
+        if (o > 0) configuredCompSet.add('other_allowance');
+        if (vt > 0) configuredCompSet.add('variable_transport');
+        if (wa > 0) configuredCompSet.add('washing_allowance');
+      } else {
+        finGross += Number(row.earned_gross_paise || 0) / 100;
+        finTotalDed += Number(row.total_deductions_paise || 0) / 100;
+        finNet += Number(row.net_payable_paise || 0) / 100;
+      }
+    }
+
+    const r2 = (n: number) => Math.round(n * 100) / 100;
+    const hasPayrollRunInPeriod = payrollRunCount > 0;
+    const isDraftOnly = hasPayrollRunInPeriod && (payrollAgg?.completed_runs ?? 0) === 0;
+    const financialSummary = {
+      hasPayrollRun: hasPayrollRunInPeriod,
+      isDraft: isDraftOnly,
+      basicEarnings: r2(finBasic),
+      daEarnings: r2(finDa),
+      hra: r2(finHra),
+      conveyance: r2(finConveyance),
+      otherAllowances: r2(finOther),
+      variableTransport: r2(finVarTransport),
+      washingAllowance: r2(finWashing),
+      grossEarnings: hasPayrollRunInPeriod ? r2(finGross > 0 ? finGross : (payrollAgg?.total_gross_paise ?? 0) / 100) : 0,
+      pfDeduction: r2(finPf),
+      esiDeduction: r2(finEsi),
+      otherDeductions: r2(finOtherDed),
+      totalDeductions: hasPayrollRunInPeriod ? r2(finTotalDed > 0 ? finTotalDed : (payrollAgg?.total_deductions_paise ?? 0) / 100) : 0,
+      netPayable: hasPayrollRunInPeriod ? r2(finNet > 0 ? finNet : (payrollAgg?.total_net_payable_paise ?? 0) / 100) : 0,
+      applicableComponents: Array.from(configuredCompSet),
+    };
+
+    const workflowSummary = {
+      draftCount: payrollAgg?.draft_runs ?? 0,
+      draftAmount: payrollAgg?.draft_amount_paise ?? 0,
+      pendingCount: payrollAgg?.pending_workflow_runs ?? 0,
+      pendingAmount: payrollAgg?.pending_amount_paise ?? 0,
+      completedCount: payrollAgg?.completed_runs ?? 0,
+      completedAmount: payrollAgg?.completed_amount_paise ?? 0,
+      payslipsGenerated,
+      payslipsPending,
+    };
+
+    const attendanceExceptionsCount =
+      (attAgg?.employeesWithAbsent || 0) + (attAgg?.employeesWithLwp || 0) + employeesWithUnmarked;
+    const complianceSummary = {
+      withSalaryStructure: employeesWithSalaryStructure,
+      missingSalaryStructure: employeesMissingSalaryStructure,
+      pfApplicable: pfApplicableCount,
+      esiApplicable: esiApplicableCount,
+      attendanceExceptions: attendanceExceptionsCount,
+      pendingPayrollProcessing: Math.max(0, activeEmployees - (payrollAgg?.completed_emp_count ?? 0)),
+    };
+
     stats = {
       period,
       availablePeriods: availablePeriods.length > 0 ? availablePeriods : [period],
@@ -786,6 +967,9 @@ export async function GET(request: NextRequest) {
       allClients: sortedAllClientsList || [],
       dailyAttendance,
       attendance: attendanceStats,
+      financialSummary,
+      workflowSummary,
+      complianceSummary,
     };
 
     return NextResponse.json(

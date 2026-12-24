@@ -34,6 +34,8 @@ import {
 import {
   VisualFormulaState,
   VisualFormulaType,
+  RoundingMode,
+  SlabRow,
   createInitialVisualState,
   visualToTechnicalExpression,
   technicalToVisualExpression,
@@ -41,6 +43,10 @@ import {
   getUnderstandableEligibilityText,
   generateLivePreviewCalculation,
   getFriendlyLabel,
+  getAllowedVariablesForComponent,
+  getAllowedCalculationMethodsForComponent,
+  detectSlabWarnings,
+  COMPONENT_GUIDANCE_TEMPLATES,
   DEFAULT_SAMPLE_TEST_VALUES,
 } from '@/lib/salary/visualFormulaHelper';
 import {
@@ -48,6 +54,7 @@ import {
   formatToHumanReadableFormula,
   normalizeHumanReadableFormula,
   validateFormula,
+  testFormula,
 } from '@/lib/salary/formulaEngine';
 import type { SalaryComponentDefinition } from '@/lib/types/domain';
 
@@ -56,9 +63,10 @@ interface VisualFormulaBuilderProps {
   componentName: string;
   formulaText: string;
   onFormulaChange: (technicalExpression: string) => void;
-  roundingRule: 'nearest' | 'up' | 'down' | 'none';
-  onRoundingRuleChange: (rule: 'nearest' | 'up' | 'down' | 'none') => void;
+  roundingRule: RoundingMode;
+  onRoundingRuleChange: (rule: RoundingMode) => void;
   allComponents?: SalaryComponentDefinition[];
+  simpleMode?: boolean;
 }
 
 export function VisualFormulaBuilder({
@@ -69,6 +77,7 @@ export function VisualFormulaBuilder({
   roundingRule,
   onRoundingRuleChange,
   allComponents = [],
+  simpleMode = true,
 }: VisualFormulaBuilderProps) {
   // Initialize state from existing technical expression or component code defaults
   const [visualState, setVisualState] = useState<VisualFormulaState>(() => {
@@ -122,10 +131,18 @@ export function VisualFormulaBuilder({
 
     if (newState.patternType === 'percentage_of_base') {
       onRoundingRuleChange(newState.percentage.roundingRule);
-    } else if (newState.patternType === 'rate_multiply') {
+    } else if (newState.patternType === 'rate_multiply' || newState.patternType === 'hourly_rate') {
       onRoundingRuleChange(newState.rateMultiply.roundingRule);
-    } else if (newState.patternType === 'pro_rata') {
+    } else if (newState.patternType === 'pro_rata' || newState.patternType === 'daily_rate') {
       onRoundingRuleChange(newState.proRata.roundingRule);
+    } else if (newState.patternType === 'slab_based' || newState.patternType === 'conditional_rule') {
+      onRoundingRuleChange(newState.conditionalRule.roundingRule);
+    } else if (newState.patternType === 'basic_calc' || newState.patternType === 'component_math') {
+      onRoundingRuleChange(newState.componentMath.roundingRule);
+    } else if (newState.patternType === 'fixed_amount' && newState.fixedAmount) {
+      onRoundingRuleChange(newState.fixedAmount.roundingRule);
+    } else if (newState.patternType === 'step_by_step') {
+      onRoundingRuleChange(newState.stepByStep.roundingRule);
     }
   };
 
@@ -176,40 +193,56 @@ export function VisualFormulaBuilder({
     return generateLivePreviewCalculation(visualState, sampleValues);
   }, [visualState, sampleValues]);
 
-  // Available options for base components dropdown
+  // Context-filtered available variables (prevents circular dependencies)
   const availableBaseVariables = useMemo(() => {
-    const list = [
-      { id: 'earned_basic', label: 'Earned Basic' },
-      { id: 'earned_da', label: 'Earned DA' },
-      { id: 'earned_basic_da', label: 'Earned Basic + DA (Combined)' },
-      { id: 'actual_basic', label: 'Actual Master Basic' },
-      { id: 'actual_da', label: 'Actual Master DA' },
-      { id: 'actual_basic_da', label: 'Actual Master Basic + DA' },
-      { id: 'earned_hra', label: 'Earned HRA' },
-      { id: 'earned_other_allowance', label: 'Earned Other Allowance' },
-      { id: 'earned_el_wages', label: 'Earned EL Wages' },
-    ];
-    // Also include other components
-    for (const c of allComponents) {
-      if (c.code !== componentCode && !list.some((item) => item.id === c.code)) {
-        list.push({ id: c.code, label: `${c.name} (${c.code})` });
-      }
-    }
-    return list;
-  }, [allComponents, componentCode]);
+    return getAllowedVariablesForComponent(componentCode).map((v) => ({
+      id: v.id,
+      label: v.label,
+    }));
+  }, [componentCode]);
+
+  // Valid calculation methods for the selected component
+  const allowedMethodKeys = useMemo(() => {
+    const allowed = new Set<string>(getAllowedCalculationMethodsForComponent(componentCode));
+    // Always keep the currently active method visible if an existing formula uses it
+    const p = visualState.patternType;
+    if (p === 'pro_rata') allowed.add('daily_rate');
+    else if (p === 'rate_multiply') allowed.add('hourly_rate');
+    else if (p === 'component_math') allowed.add('basic_calc');
+    else allowed.add(p);
+    return allowed;
+  }, [componentCode, visualState.patternType]);
+
+  const recommendedGuidance = COMPONENT_GUIDANCE_TEMPLATES[(componentCode || '').toLowerCase()];
+
+  const slabWarnings = useMemo(() => {
+    if (visualState.patternType !== 'slab_based') return [];
+    return detectSlabWarnings(visualState.conditionalRule.slabs || []);
+  }, [visualState.patternType, visualState.conditionalRule.slabs]);
+
+  const slabBoundaryPreviews = useMemo(() => {
+    if (visualState.patternType !== 'slab_based') return [];
+    const expr = visualToTechnicalExpression(visualState);
+    return [24, 25, 26, 27, 28].map((days) => {
+      const res = testFormula(expr, { ...DEFAULT_SAMPLE_TEST_VALUES, payable_days: days, working_days: 26 }, componentCode);
+      return { days, formatted: res.success ? res.formattedResult : '—' };
+    });
+  }, [visualState, componentCode]);
 
   // Available metric variables for rate multiplication
   const availableMetricVariables = [
-    { id: 'ot_hours', label: 'Eligible Incentive / OT Hours', unit: 'hours' },
+    { id: 'incentive_hours', label: 'Incentive Hours', unit: 'hours' },
+    { id: 'ot_hours', label: 'OT Hours', unit: 'hours' },
     { id: 'payable_days', label: 'Payable Days', unit: 'days' },
     { id: 'present_days', label: 'Present Days (P)', unit: 'days' },
-    { id: 'working_days', label: 'Eligible Working Days', unit: 'days' },
+    { id: 'scheduled_working_days', label: 'Scheduled Working Days', unit: 'days' },
     { id: 'half_days', label: 'Half Days (HD)', unit: 'days' },
   ];
 
   return (
     <div className="space-y-4">
-      {/* ── 0. Global Human-Readable Formula Expression Bar ──────── */}
+      {/* ── 0. Formula Expression Bar (Hidden in Simple Mode for HR users) ──────── */}
+      {!simpleMode && (
       <div className="p-3.5 rounded-xl border border-indigo-200 bg-gradient-to-r from-indigo-50/70 via-white to-indigo-50/40 shadow-xs space-y-2">
         <div className="flex items-center justify-between">
           <Label className="text-xs font-bold text-[#14263F] flex items-center gap-1.5">
@@ -252,27 +285,17 @@ export function VisualFormulaBuilder({
           </Button>
         </div>
 
-        {/* Quick Insert Badges for non-technical users */}
+        {/* Dynamic component-specific Quick Insert Badges */}
         <div className="flex flex-wrap items-center gap-1 pt-0.5">
           <span className="text-[10px] font-semibold text-slate-600 mr-0.5">Quick Insert:</span>
-          {[
-            'Earned Basic',
-            'Earned DA',
-            'Actual Basic',
-            'Actual DA',
-            'Actual Other Allowance',
-            'Payable Days',
-            'Calendar Days',
-            'OT Hours',
-            'Incentive Rate',
-          ].map((item) => (
+          {availableBaseVariables.slice(0, 9).map((item) => (
             <button
-              key={item}
+              key={item.id}
               type="button"
-              onClick={() => handleInsertReadableToken(item)}
+              onClick={() => handleInsertReadableToken(item.label)}
               className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-white border border-slate-200 text-slate-700 hover:bg-indigo-50 hover:border-indigo-300 hover:text-indigo-900 shadow-2xs transition-all"
             >
-              + {item}
+              + {item.label}
             </button>
           ))}
           <span className="text-[10px] font-semibold text-slate-600 ml-1.5 mr-0.5">Operators:</span>
@@ -288,27 +311,97 @@ export function VisualFormulaBuilder({
           ))}
         </div>
       </div>
+      )}
+
+      {/* ── Guided Setup Progress & Component Guidance ────────────────── */}
+      <div className="p-3 rounded-xl border border-slate-200 bg-slate-50/80 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-1.5 font-semibold text-slate-700">
+            <span className="px-2 py-0.5 rounded-full bg-[#14263F] text-white">1. Method</span>
+            <span className="text-slate-400">→</span>
+            <span className="px-2 py-0.5 rounded-full bg-white border border-slate-200">2. Inputs</span>
+            <span className="text-slate-400">→</span>
+            <span className="px-2 py-0.5 rounded-full bg-white border border-slate-200">3. Operation &amp; Values</span>
+            <span className="text-slate-400">→</span>
+            <span className="px-2 py-0.5 rounded-full bg-white border border-slate-200">4. Rounding</span>
+            <span className="text-slate-400">→</span>
+            <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200">5. Preview</span>
+          </div>
+        </div>
+        {recommendedGuidance && (
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1.5 border-t border-slate-200/80 text-xs">
+            <div className="text-slate-700">
+              <span className="font-semibold text-[#14263F]">Recommended for {componentName}:</span>{' '}
+              <span className="text-slate-600">{recommendedGuidance.plainEnglishSummary}</span>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-7 text-[11px] font-semibold bg-white border-indigo-200 text-indigo-800 hover:bg-indigo-50 shrink-0"
+              onClick={() => {
+                onRoundingRuleChange(recommendedGuidance.roundingRule);
+                onFormulaChange(recommendedGuidance.recommendedExpression);
+                setVisualState(technicalToVisualExpression(recommendedGuidance.recommendedExpression, componentCode));
+              }}
+            >
+              Load Recommended
+            </Button>
+          </div>
+        )}
+      </div>
 
       {/* ── 1. Guided Calculation Type Selector ─────────────────── */}
       <div className="space-y-1.5">
-        <Label className="text-[11px] font-semibold text-slate-700 flex items-center justify-between">
+        <Label className="text-xs font-semibold text-slate-800 flex items-center justify-between">
           <span className="flex items-center gap-1.5">
             <Sparkles className="h-3.5 w-3.5 text-indigo-600" />
-            How should this component be calculated?
+            Step 1: Choose calculation method
           </span>
-          <span className="text-[10px] text-slate-400 font-normal">Choose calculation method</span>
+          <span className="text-[11px] text-slate-500 font-normal">Filtered for {componentName}</span>
         </Label>
 
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-          {/* Option 1: Percentage of Base */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          {allowedMethodKeys.has('daily_rate') && (
           <button
             type="button"
-            onClick={() =>
-              handleVisualStateUpdate({
-                ...visualState,
-                patternType: 'percentage_of_base',
-              })
-            }
+            onClick={() => handleVisualStateUpdate({ ...visualState, patternType: 'daily_rate' })}
+            className={`p-2.5 rounded-xl border text-left transition-all ${
+              visualState.patternType === 'daily_rate' || visualState.patternType === 'pro_rata'
+                ? 'border-indigo-600 bg-indigo-50/60 shadow-xs ring-1 ring-indigo-600'
+                : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'
+            }`}
+          >
+            <div className="flex items-center justify-between mb-1">
+              <Calendar className={`h-4 w-4 ${visualState.patternType === 'daily_rate' || visualState.patternType === 'pro_rata' ? 'text-indigo-600' : 'text-slate-400'}`} />
+            </div>
+            <div className="font-semibold text-xs text-slate-800">Daily Rate</div>
+            <div className="text-[10px] text-slate-500 mt-0.5 line-clamp-1">Actual ÷ Days × Payable</div>
+          </button>
+          )}
+
+          {allowedMethodKeys.has('hourly_rate') && (
+          <button
+            type="button"
+            onClick={() => handleVisualStateUpdate({ ...visualState, patternType: 'hourly_rate' })}
+            className={`p-2.5 rounded-xl border text-left transition-all ${
+              visualState.patternType === 'hourly_rate' || visualState.patternType === 'rate_multiply'
+                ? 'border-indigo-600 bg-indigo-50/60 shadow-xs ring-1 ring-indigo-600'
+                : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'
+            }`}
+          >
+            <div className="flex items-center justify-between mb-1">
+              <Clock className={`h-4 w-4 ${visualState.patternType === 'hourly_rate' || visualState.patternType === 'rate_multiply' ? 'text-indigo-600' : 'text-slate-400'}`} />
+            </div>
+            <div className="font-semibold text-xs text-slate-800">Hourly Rate</div>
+            <div className="text-[10px] text-slate-500 mt-0.5 line-clamp-1">Hours × Hourly Rate</div>
+          </button>
+          )}
+
+          {allowedMethodKeys.has('percentage_of_base') && (
+          <button
+            type="button"
+            onClick={() => handleVisualStateUpdate({ ...visualState, patternType: 'percentage_of_base' })}
             className={`p-2.5 rounded-xl border text-left transition-all ${
               visualState.patternType === 'percentage_of_base'
                 ? 'border-indigo-600 bg-indigo-50/60 shadow-xs ring-1 ring-indigo-600'
@@ -317,98 +410,34 @@ export function VisualFormulaBuilder({
           >
             <div className="flex items-center justify-between mb-1">
               <Percent className={`h-4 w-4 ${visualState.patternType === 'percentage_of_base' ? 'text-indigo-600' : 'text-slate-400'}`} />
-              {visualState.patternType === 'percentage_of_base' && (
-                <span className="h-1.5 w-1.5 rounded-full bg-indigo-600" />
-              )}
             </div>
-            <div className="font-semibold text-xs text-slate-800">Percentage %</div>
-            <div className="text-[10px] text-slate-500 mt-0.5 line-clamp-1">e.g. (Basic + DA) × 8.33%</div>
+            <div className="font-semibold text-xs text-slate-800">Percentage of Base</div>
+            <div className="text-[10px] text-slate-500 mt-0.5 line-clamp-1">(Basic + DA) × %</div>
           </button>
+          )}
 
-          {/* Option 2: Pro-Rata Attendance */}
+          {allowedMethodKeys.has('slab_based') && (
           <button
             type="button"
-            onClick={() =>
-              handleVisualStateUpdate({
-                ...visualState,
-                patternType: 'pro_rata',
-              })
-            }
+            onClick={() => handleVisualStateUpdate({ ...visualState, patternType: 'slab_based' })}
             className={`p-2.5 rounded-xl border text-left transition-all ${
-              visualState.patternType === 'pro_rata'
+              visualState.patternType === 'slab_based'
                 ? 'border-indigo-600 bg-indigo-50/60 shadow-xs ring-1 ring-indigo-600'
                 : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'
             }`}
           >
             <div className="flex items-center justify-between mb-1">
-              <Calendar className={`h-4 w-4 ${visualState.patternType === 'pro_rata' ? 'text-indigo-600' : 'text-slate-400'}`} />
-              {visualState.patternType === 'pro_rata' && (
-                <span className="h-1.5 w-1.5 rounded-full bg-indigo-600" />
-              )}
+              <Sliders className={`h-4 w-4 ${visualState.patternType === 'slab_based' ? 'text-indigo-600' : 'text-slate-400'}`} />
             </div>
-            <div className="font-semibold text-xs text-slate-800">Pro-Rata Attendance</div>
-            <div className="text-[10px] text-slate-500 mt-0.5 line-clamp-1">Actual × Payable / Calendar</div>
+            <div className="font-semibold text-xs text-slate-800">Slab Based</div>
+            <div className="text-[10px] text-slate-500 mt-0.5 line-clamp-1">Attendance Day Slabs</div>
           </button>
+          )}
 
-          {/* Option 3: Rate x Metric */}
+          {allowedMethodKeys.has('conditional_rule') && (
           <button
             type="button"
-            onClick={() =>
-              handleVisualStateUpdate({
-                ...visualState,
-                patternType: 'rate_multiply',
-              })
-            }
-            className={`p-2.5 rounded-xl border text-left transition-all ${
-              visualState.patternType === 'rate_multiply'
-                ? 'border-indigo-600 bg-indigo-50/60 shadow-xs ring-1 ring-indigo-600'
-                : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'
-            }`}
-          >
-            <div className="flex items-center justify-between mb-1">
-              <Clock className={`h-4 w-4 ${visualState.patternType === 'rate_multiply' ? 'text-indigo-600' : 'text-slate-400'}`} />
-              {visualState.patternType === 'rate_multiply' && (
-                <span className="h-1.5 w-1.5 rounded-full bg-indigo-600" />
-              )}
-            </div>
-            <div className="font-semibold text-xs text-slate-800">Rate × Hours / Days</div>
-            <div className="text-[10px] text-slate-500 mt-0.5 line-clamp-1">e.g. OT Hours × ₹100/hr</div>
-          </button>
-
-          {/* Option 4: Combine Components */}
-          <button
-            type="button"
-            onClick={() =>
-              handleVisualStateUpdate({
-                ...visualState,
-                patternType: 'component_math',
-              })
-            }
-            className={`p-2.5 rounded-xl border text-left transition-all ${
-              visualState.patternType === 'component_math'
-                ? 'border-indigo-600 bg-indigo-50/60 shadow-xs ring-1 ring-indigo-600'
-                : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'
-            }`}
-          >
-            <div className="flex items-center justify-between mb-1">
-              <Layers className={`h-4 w-4 ${visualState.patternType === 'component_math' ? 'text-indigo-600' : 'text-slate-400'}`} />
-              {visualState.patternType === 'component_math' && (
-                <span className="h-1.5 w-1.5 rounded-full bg-indigo-600" />
-              )}
-            </div>
-            <div className="font-semibold text-xs text-slate-800">Sum of Components</div>
-            <div className="text-[10px] text-slate-500 mt-0.5 line-clamp-1">e.g. Basic + DA</div>
-          </button>
-
-          {/* Option 5: Attendance Milestone */}
-          <button
-            type="button"
-            onClick={() =>
-              handleVisualStateUpdate({
-                ...visualState,
-                patternType: 'conditional_rule',
-              })
-            }
+            onClick={() => handleVisualStateUpdate({ ...visualState, patternType: 'conditional_rule' })}
             className={`p-2.5 rounded-xl border text-left transition-all ${
               visualState.patternType === 'conditional_rule'
                 ? 'border-indigo-600 bg-indigo-50/60 shadow-xs ring-1 ring-indigo-600'
@@ -417,13 +446,65 @@ export function VisualFormulaBuilder({
           >
             <div className="flex items-center justify-between mb-1">
               <UserCheck className={`h-4 w-4 ${visualState.patternType === 'conditional_rule' ? 'text-indigo-600' : 'text-slate-400'}`} />
-              {visualState.patternType === 'conditional_rule' && (
-                <span className="h-1.5 w-1.5 rounded-full bg-indigo-600" />
-              )}
             </div>
-            <div className="font-semibold text-xs text-slate-800">Attendance Award</div>
-            <div className="text-[10px] text-slate-500 mt-0.5 line-clamp-1">e.g. 100% Attendance Award</div>
+            <div className="font-semibold text-xs text-slate-800">Conditional</div>
+            <div className="text-[10px] text-slate-500 mt-0.5 line-clamp-1">If / Else Conditions</div>
           </button>
+          )}
+
+          {allowedMethodKeys.has('basic_calc') && (
+          <button
+            type="button"
+            onClick={() => handleVisualStateUpdate({ ...visualState, patternType: 'basic_calc' })}
+            className={`p-2.5 rounded-xl border text-left transition-all ${
+              visualState.patternType === 'basic_calc' || visualState.patternType === 'component_math'
+                ? 'border-indigo-600 bg-indigo-50/60 shadow-xs ring-1 ring-indigo-600'
+                : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'
+            }`}
+          >
+            <div className="flex items-center justify-between mb-1">
+              <Layers className={`h-4 w-4 ${visualState.patternType === 'basic_calc' || visualState.patternType === 'component_math' ? 'text-indigo-600' : 'text-slate-400'}`} />
+            </div>
+            <div className="font-semibold text-xs text-slate-800">Basic Calculation</div>
+            <div className="text-[10px] text-slate-500 mt-0.5 line-clamp-1">Add / Subtract / Multiply</div>
+          </button>
+          )}
+
+          {allowedMethodKeys.has('fixed_amount') && (
+          <button
+            type="button"
+            onClick={() => handleVisualStateUpdate({ ...visualState, patternType: 'fixed_amount' })}
+            className={`p-2.5 rounded-xl border text-left transition-all ${
+              visualState.patternType === 'fixed_amount'
+                ? 'border-indigo-600 bg-indigo-50/60 shadow-xs ring-1 ring-indigo-600'
+                : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'
+            }`}
+          >
+            <div className="flex items-center justify-between mb-1">
+              <DollarSign className={`h-4 w-4 ${visualState.patternType === 'fixed_amount' ? 'text-indigo-600' : 'text-slate-400'}`} />
+            </div>
+            <div className="font-semibold text-xs text-slate-800">Fixed Amount</div>
+            <div className="text-[10px] text-slate-500 mt-0.5 line-clamp-1">Constant ₹ Value</div>
+          </button>
+          )}
+
+          {allowedMethodKeys.has('step_by_step') && (
+          <button
+            type="button"
+            onClick={() => handleVisualStateUpdate({ ...visualState, patternType: 'step_by_step' })}
+            className={`p-2.5 rounded-xl border text-left transition-all ${
+              visualState.patternType === 'step_by_step'
+                ? 'border-indigo-600 bg-indigo-50/60 shadow-xs ring-1 ring-indigo-600'
+                : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'
+            }`}
+          >
+            <div className="flex items-center justify-between mb-1">
+              <Calculator className={`h-4 w-4 ${visualState.patternType === 'step_by_step' ? 'text-indigo-600' : 'text-slate-400'}`} />
+            </div>
+            <div className="font-semibold text-xs text-slate-800">Step-by-Step</div>
+            <div className="text-[10px] text-slate-500 mt-0.5 line-clamp-1">Multi-step visual builder</div>
+          </button>
+          )}
         </div>
       </div>
 
@@ -616,7 +697,7 @@ export function VisualFormulaBuilder({
       )}
 
       {/* PATTERN PRO-RATA: Attendance Pro-Rata (e.g. Actual Basic × Payable Days / Calendar Days) */}
-      {visualState.patternType === 'pro_rata' && (
+      {(visualState.patternType === 'pro_rata' || visualState.patternType === 'daily_rate') && (
         <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-3">
           <div className="font-semibold text-xs text-slate-800 flex items-center justify-between">
             <span>Configure Pro-Rata Attendance Calculation</span>
@@ -646,9 +727,11 @@ export function VisualFormulaBuilder({
                   <SelectItem value="actual_basic">Actual Basic</SelectItem>
                   <SelectItem value="actual_da">Actual DA</SelectItem>
                   <SelectItem value="actual_basic_da">Actual Basic + DA</SelectItem>
+                  <SelectItem value="basic_plus_da">Basic + DA</SelectItem>
                   <SelectItem value="actual_hra">Actual HRA</SelectItem>
                   <SelectItem value="actual_other_allowance">Actual Other Allowance</SelectItem>
                   <SelectItem value="actual_el_wages">Actual EL Wages</SelectItem>
+                  <SelectItem value="actual_conveyance">Actual Conveyance</SelectItem>
                   <SelectItem value="total_actual">Total Actual</SelectItem>
                 </SelectContent>
               </Select>
@@ -676,6 +759,7 @@ export function VisualFormulaBuilder({
                   <SelectItem value="payable_days">Payable Days (Standard)</SelectItem>
                   <SelectItem value="present_days">Present Days (P)</SelectItem>
                   <SelectItem value="working_days">Eligible Working Days</SelectItem>
+                  <SelectItem value="1">None (1 — Reference Rate only)</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -699,8 +783,10 @@ export function VisualFormulaBuilder({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
+                  <SelectItem value="scheduled_working_days">Scheduled Working Days (Standard)</SelectItem>
                   <SelectItem value="calendar_days">Calendar Days (e.g. 30/31)</SelectItem>
                   <SelectItem value="working_days">Eligible Working Days</SelectItem>
+                  <SelectItem value="30">Fixed 30 Days (Conveyance)</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -709,7 +795,7 @@ export function VisualFormulaBuilder({
       )}
 
       {/* PATTERN B: Rate x Metric (Incentive OT Hours x Rate) */}
-      {visualState.patternType === 'rate_multiply' && (
+      {(visualState.patternType === 'rate_multiply' || visualState.patternType === 'hourly_rate') && (
         <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-3">
           <div className="font-semibold text-xs text-slate-800">
             Configure Multiplier & Hourly/Daily Rate
@@ -796,7 +882,7 @@ export function VisualFormulaBuilder({
       )}
 
       {/* PATTERN C: Component Addition / Subtraction */}
-      {visualState.patternType === 'component_math' && (
+      {(visualState.patternType === 'component_math' || visualState.patternType === 'basic_calc') && (
         <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-3">
           <div className="font-semibold text-xs text-slate-800 flex items-center justify-between">
             <span>Combine Components Using Addition or Subtraction</span>
@@ -930,62 +1016,345 @@ export function VisualFormulaBuilder({
         </div>
       )}
 
-      {/* PATTERN D: Attendance Milestone (Full Attendance Bonus) */}
+      {/* PATTERN D: Multi-Condition Visual Rule Builder (AND / OR) */}
       {visualState.patternType === 'conditional_rule' && (
+        <MultiConditionRuleBuilder
+          formulaText={formulaText}
+          onApplyExpression={(expr) => {
+            onFormulaChange(expr);
+            setReadableInput(formatToHumanReadableFormula(expr));
+          }}
+          visualState={visualState}
+          onVisualStateUpdate={handleVisualStateUpdate}
+        />
+      )}
+
+      {/* PATTERN E: Slab-Based Calculation (IF ... THEN ... ELSE with BETWEEN) */}
+      {visualState.patternType === 'slab_based' && (
         <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-3">
-          <div className="font-semibold text-xs text-slate-800">
-            Configure Attendance Target & Bonus Award
+          <div className="flex items-center justify-between">
+            <span className="font-semibold text-xs text-slate-800">Slab-Based Rules (Evaluated Top to Bottom)</span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7 px-2 text-xs gap-1"
+              onClick={() => {
+                const nextSlab: SlabRow = {
+                  id: `slab_${Date.now()}`,
+                  field: 'payable_days',
+                  operator: '>=',
+                  value: 20,
+                  resultAmount: 300,
+                };
+                handleVisualStateUpdate({
+                  ...visualState,
+                  conditionalRule: {
+                    ...visualState.conditionalRule,
+                    slabs: [...(visualState.conditionalRule.slabs || []), nextSlab],
+                  },
+                });
+              }}
+            >
+              <Plus className="h-3 w-3" /> Add Slab
+            </Button>
           </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-white p-3 rounded-lg border border-slate-200">
-            <div className="space-y-1">
-              <Label className="text-xs font-semibold text-slate-700">1. Required Attendance Milestone</Label>
-              <Select
-                value={visualState.conditionalRule.compareTarget}
-                onValueChange={(val: any) =>
-                  handleVisualStateUpdate({
-                    ...visualState,
-                    conditionalRule: {
-                      ...visualState.conditionalRule,
-                      compareTarget: val,
-                    },
-                  })
-                }
-              >
-                <SelectTrigger className="h-8 text-xs bg-white">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="working_days">100% Full Attendance (Payable Days ≥ Working Days)</SelectItem>
-                  <SelectItem value="fixed_value">Minimum Days Worked (e.g. at least 20 days)</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="space-y-1">
-              <Label className="text-xs font-semibold text-slate-700">2. Fixed Award Amount (₹)</Label>
-              <div className="relative">
+          <div className="space-y-2">
+            {(visualState.conditionalRule.slabs || []).map((slab, idx) => (
+              <div key={slab.id} className="flex flex-wrap items-center gap-2 bg-white p-2.5 rounded-lg border border-slate-200">
+                <span className="text-[11px] font-bold text-indigo-700 w-6">IF</span>
+                <Select
+                  value={slab.field}
+                  onValueChange={(val) => {
+                    const slabs = [...(visualState.conditionalRule.slabs || [])];
+                    slabs[idx] = { ...slabs[idx], field: val };
+                    handleVisualStateUpdate({ ...visualState, conditionalRule: { ...visualState.conditionalRule, slabs } });
+                  }}
+                >
+                  <SelectTrigger className="h-8 text-xs w-40 bg-white"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    {availableBaseVariables.map((v) => (
+                      <SelectItem key={v.id} value={v.id}>{v.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <Select
+                  value={slab.operator}
+                  onValueChange={(val: any) => {
+                    const slabs = [...(visualState.conditionalRule.slabs || [])];
+                    slabs[idx] = { ...slabs[idx], operator: val };
+                    handleVisualStateUpdate({ ...visualState, conditionalRule: { ...visualState.conditionalRule, slabs } });
+                  }}
+                >
+                  <SelectTrigger className="h-8 text-xs w-28 bg-white"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value=">=">&gt;= (At least)</SelectItem>
+                    <SelectItem value="<=">&lt;= (At most)</SelectItem>
+                    <SelectItem value=">">&gt; (Greater)</SelectItem>
+                    <SelectItem value="<">&lt; (Less)</SelectItem>
+                    <SelectItem value="==">= (Equal)</SelectItem>
+                    <SelectItem value="between">Between</SelectItem>
+                  </SelectContent>
+                </Select>
                 <Input
                   type="number"
-                  step="any"
-                  className="h-8 text-xs font-mono font-bold pl-5"
-                  value={visualState.conditionalRule.trueAmount}
-                  onChange={(e) =>
-                    handleVisualStateUpdate({
-                      ...visualState,
-                      conditionalRule: {
-                        ...visualState.conditionalRule,
-                        trueAmount: parseFloat(e.target.value) || 0,
-                      },
-                    })
-                  }
+                  className="h-8 text-xs w-20 font-mono"
+                  value={slab.value}
+                  onChange={(e) => {
+                    const slabs = [...(visualState.conditionalRule.slabs || [])];
+                    slabs[idx] = { ...slabs[idx], value: Number(e.target.value) || 0 };
+                    handleVisualStateUpdate({ ...visualState, conditionalRule: { ...visualState.conditionalRule, slabs } });
+                  }}
                 />
-                <span className="absolute left-2 top-2 text-xs font-bold text-slate-400">₹</span>
+                {slab.operator === 'between' && (
+                  <>
+                    <span className="text-xs text-slate-500">and</span>
+                    <Input
+                      type="number"
+                      className="h-8 text-xs w-20 font-mono"
+                      value={slab.maxValue ?? slab.value}
+                      onChange={(e) => {
+                        const slabs = [...(visualState.conditionalRule.slabs || [])];
+                        slabs[idx] = { ...slabs[idx], maxValue: Number(e.target.value) || 0 };
+                        handleVisualStateUpdate({ ...visualState, conditionalRule: { ...visualState.conditionalRule, slabs } });
+                      }}
+                    />
+                  </>
+                )}
+                <span className="text-[11px] font-bold text-slate-600">THEN ₹</span>
+                <Input
+                  type="number"
+                  className="h-8 text-xs w-24 font-mono font-bold"
+                  value={slab.resultAmount}
+                  onChange={(e) => {
+                    const slabs = [...(visualState.conditionalRule.slabs || [])];
+                    slabs[idx] = { ...slabs[idx], resultAmount: Number(e.target.value) || 0 };
+                    handleVisualStateUpdate({ ...visualState, conditionalRule: { ...visualState.conditionalRule, slabs } });
+                  }}
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-8 w-8 p-0 text-slate-400 hover:text-rose-600"
+                  onClick={() => {
+                    const slabs = (visualState.conditionalRule.slabs || []).filter((_, i) => i !== idx);
+                    handleVisualStateUpdate({ ...visualState, conditionalRule: { ...visualState.conditionalRule, slabs } });
+                  }}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </Button>
               </div>
+            ))}
+            <div className="flex items-center gap-2 bg-white p-2.5 rounded-lg border border-slate-200">
+              <span className="text-[11px] font-bold text-slate-600">ELSE (Default) ₹</span>
+              <Input
+                type="number"
+                className="h-8 text-xs w-24 font-mono font-bold"
+                value={visualState.conditionalRule.falseAmount ?? 0}
+                onChange={(e) =>
+                  handleVisualStateUpdate({
+                    ...visualState,
+                    conditionalRule: { ...visualState.conditionalRule, falseAmount: Number(e.target.value) || 0 },
+                  })
+                }
+              />
             </div>
+
+            {slabWarnings.length > 0 && (
+              <div className="p-2.5 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 text-[11px] space-y-1">
+                {slabWarnings.map((w, idx) => (
+                  <div key={idx} className="font-medium">• {w}</div>
+                ))}
+              </div>
+            )}
+
+            {slabBoundaryPreviews.length > 0 && (
+              <div className="p-2.5 rounded-lg border border-slate-200 bg-white space-y-1.5">
+                <div className="text-[11px] font-semibold text-slate-700">Boundary Value Preview (by Payable Days)</div>
+                <div className="grid grid-cols-5 gap-1.5 text-center">
+                  {slabBoundaryPreviews.map((b) => (
+                    <div key={b.days} className="rounded border border-slate-200 bg-slate-50 p-1.5">
+                      <div className="text-[10px] text-slate-500">{b.days} Days</div>
+                      <div className="text-xs font-bold font-mono text-[#14263F]">{b.formatted}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
+
+      {/* PATTERN F: Fixed Amount */}
+      {visualState.patternType === 'fixed_amount' && (
+        <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-2">
+          <Label className="text-xs font-semibold text-slate-800">Fixed Monthly Amount (₹)</Label>
+          <Input
+            type="number"
+            className="h-9 text-sm font-mono font-bold bg-white max-w-xs"
+            value={visualState.fixedAmount?.amount ?? 0}
+            onChange={(e) =>
+              handleVisualStateUpdate({
+                ...visualState,
+                fixedAmount: {
+                  amount: Number(e.target.value) || 0,
+                  roundingRule: visualState.fixedAmount?.roundingRule || 'none',
+                },
+              })
+            }
+          />
+        </div>
+      )}
+
+      {/* PATTERN G: Custom Step-by-Step Visual Calculator */}
+      {visualState.patternType === 'step_by_step' && (
+        <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-3">
+          <div className="flex items-center justify-between">
+            <span className="font-semibold text-xs text-slate-800">Visual Step-by-Step Formula Builder</span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7 px-2 text-xs gap-1"
+              onClick={() =>
+                handleVisualStateUpdate({
+                  ...visualState,
+                  stepByStep: {
+                    ...visualState.stepByStep,
+                    terms: [
+                      ...visualState.stepByStep.terms,
+                      { id: `step_${Date.now()}`, type: 'variable', value: 'payable_days', operatorBefore: '*' },
+                    ],
+                  },
+                })
+              }
+            >
+              <Plus className="h-3 w-3" /> Add Step
+            </Button>
+          </div>
+          <div className="space-y-2">
+            {visualState.stepByStep.terms.map((term, idx) => (
+              <div key={term.id} className="flex flex-wrap items-center gap-2 bg-white p-2 rounded-lg border border-slate-200">
+                {idx > 0 && (
+                  <div className="flex items-center gap-1">
+                    {(['+', '-', '*', '/'] as const).map((op) => (
+                      <button
+                        key={op}
+                        type="button"
+                        onClick={() => {
+                          const terms = [...visualState.stepByStep.terms];
+                          terms[idx] = { ...terms[idx], operatorBefore: op };
+                          handleVisualStateUpdate({ ...visualState, stepByStep: { ...visualState.stepByStep, terms } });
+                        }}
+                        className={`h-7 w-7 rounded font-mono font-bold text-xs border ${
+                          term.operatorBefore === op
+                            ? 'bg-[#14263F] text-white border-[#14263F]'
+                            : 'bg-slate-50 text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        {op === '*' ? '×' : op === '/' ? '÷' : op}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <Select
+                  value={term.type}
+                  onValueChange={(val: 'variable' | 'number' | 'function') => {
+                    const terms = [...visualState.stepByStep.terms];
+                    terms[idx] = { ...terms[idx], type: val, value: val === 'number' ? '1' : 'actual_basic' };
+                    handleVisualStateUpdate({ ...visualState, stepByStep: { ...visualState.stepByStep, terms } });
+                  }}
+                >
+                  <SelectTrigger className="h-8 text-xs w-28 bg-white"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="variable">Input Field</SelectItem>
+                    <SelectItem value="number">Number</SelectItem>
+                    <SelectItem value="function">Min / Max / Round</SelectItem>
+                  </SelectContent>
+                </Select>
+                {term.type === 'number' ? (
+                  <Input
+                    type="number"
+                    step="any"
+                    className="h-8 text-xs w-28 font-mono"
+                    value={term.value}
+                    onChange={(e) => {
+                      const terms = [...visualState.stepByStep.terms];
+                      terms[idx] = { ...terms[idx], value: e.target.value };
+                      handleVisualStateUpdate({ ...visualState, stepByStep: { ...visualState.stepByStep, terms } });
+                    }}
+                  />
+                ) : (
+                  <Select
+                    value={term.value}
+                    onValueChange={(val) => {
+                      const terms = [...visualState.stepByStep.terms];
+                      terms[idx] = { ...terms[idx], value: val };
+                      handleVisualStateUpdate({ ...visualState, stepByStep: { ...visualState.stepByStep, terms } });
+                    }}
+                  >
+                    <SelectTrigger className="h-8 text-xs flex-1 min-w-[160px] bg-white"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      {availableBaseVariables.map((v) => (
+                        <SelectItem key={v.id} value={v.id}>{v.label}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
+                {idx > 0 && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-8 w-8 p-0 text-slate-400 hover:text-rose-600"
+                    onClick={() => {
+                      const terms = visualState.stepByStep.terms.filter((_, i) => i !== idx);
+                      handleVisualStateUpdate({ ...visualState, stepByStep: { ...visualState.stepByStep, terms } });
+                    }}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </Button>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Unified Calculation Rounding Selector (5 Options) */}
+      <div className="p-3 rounded-xl border border-slate-200 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div>
+          <Label className="text-xs font-semibold text-slate-800 block">Step 4: Configure Rounding</Label>
+          <span className="text-[11px] text-slate-500">Choose how decimal paise should be rounded in payroll calculations</span>
+        </div>
+        <Select
+          value={roundingRule}
+          onValueChange={(val: RoundingMode) => {
+            onRoundingRuleChange(val);
+            const next = { ...visualState };
+            next.percentage = { ...next.percentage, roundingRule: val };
+            next.rateMultiply = { ...next.rateMultiply, roundingRule: val };
+            next.proRata = { ...next.proRata, roundingRule: val };
+            next.componentMath = { ...next.componentMath, roundingRule: val };
+            next.conditionalRule = { ...next.conditionalRule, roundingRule: val };
+            next.stepByStep = { ...next.stepByStep, roundingRule: val };
+            if (next.fixedAmount) next.fixedAmount = { ...next.fixedAmount, roundingRule: val };
+            handleVisualStateUpdate(next);
+          }}
+        >
+          <SelectTrigger className="h-9 text-xs w-full sm:w-80 bg-slate-50 border-slate-200">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="none">No rounding – retain decimal values</SelectItem>
+            <SelectItem value="2dp">2 decimal places – ₹100.456 becomes ₹100.46</SelectItem>
+            <SelectItem value="nearest">Nearest rupee – ₹100.60 becomes ₹101</SelectItem>
+            <SelectItem value="up">Round up – ₹100.01 becomes ₹101</SelectItem>
+            <SelectItem value="down">Round down – ₹100.99 becomes ₹100</SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
 
       {/* ── 4. Live Calculation Preview Card ─────────────────────── */}
       <div className="p-3.5 rounded-xl border border-indigo-100 bg-indigo-50/30 space-y-2">
@@ -1094,12 +1463,12 @@ export function VisualFormulaBuilder({
                 ...visualState,
                 percentage: { ...visualState.percentage, roundingRule: val },
               });
-            } else if (visualState.patternType === 'pro_rata') {
+            } else if (visualState.patternType === 'pro_rata' || visualState.patternType === 'daily_rate') {
               handleVisualStateUpdate({
                 ...visualState,
                 proRata: { ...visualState.proRata, roundingRule: val },
               });
-            } else if (visualState.patternType === 'rate_multiply') {
+            } else if (visualState.patternType === 'rate_multiply' || visualState.patternType === 'hourly_rate') {
               handleVisualStateUpdate({
                 ...visualState,
                 rateMultiply: { ...visualState.rateMultiply, roundingRule: val },
@@ -1117,6 +1486,204 @@ export function VisualFormulaBuilder({
             <SelectItem value="none">Exact Decimals (Keep paise)</SelectItem>
           </SelectContent>
         </Select>
+      </div>
+    </div>
+  );
+}
+
+interface RuleConditionRow {
+  id: string;
+  variable: string;
+  operator: '>=' | '<=' | '==' | '!=' | '>' | '<';
+  value: string;
+}
+
+function MultiConditionRuleBuilder({
+  onApplyExpression,
+  visualState,
+}: {
+  formulaText: string;
+  onApplyExpression: (expr: string) => void;
+  visualState: VisualFormulaState;
+  onVisualStateUpdate: (next: VisualFormulaState) => void;
+}) {
+  const [combinator, setCombinator] = useState<'AND' | 'OR'>('AND');
+  const [conditions, setConditions] = useState<RuleConditionRow[]>([
+    {
+      id: 'c1',
+      variable: visualState.conditionalRule.conditionField || 'payable_days',
+      operator: (visualState.conditionalRule.conditionOperator as any) || '>=',
+      value:
+        visualState.conditionalRule.compareTarget === 'working_days'
+          ? 'scheduled_working_days'
+          : String(visualState.conditionalRule.compareValue ?? 26),
+    },
+  ]);
+  const [thenResult, setThenResult] = useState<string>(String(visualState.conditionalRule.trueAmount ?? 750));
+  const [elseResult, setElseResult] = useState<string>(String(visualState.conditionalRule.falseAmount ?? 0));
+
+  const compileAndEmit = (
+    nextConds: RuleConditionRow[],
+    nextComb: 'AND' | 'OR',
+    nextThen: string,
+    nextElse: string
+  ) => {
+    const parts = nextConds.map((c) => `${c.variable} ${c.operator} ${c.value || '0'}`);
+    const condExpr =
+      parts.length === 0
+        ? '1 == 1'
+        : parts.length === 1
+        ? parts[0]
+        : `${nextComb}(${parts.join(', ')})`;
+    const expr = `IF(${condExpr}, ${nextThen || '0'}, ${nextElse || '0'})`;
+    onApplyExpression(expr);
+  };
+
+  const addCondition = () => {
+    const next = [
+      ...conditions,
+      { id: `c_${Date.now()}`, variable: 'absent_days', operator: '<=' as const, value: '1' },
+    ];
+    setConditions(next);
+    compileAndEmit(next, combinator, thenResult, elseResult);
+  };
+
+  const removeCondition = (id: string) => {
+    if (conditions.length <= 1) return;
+    const next = conditions.filter((c) => c.id !== id);
+    setConditions(next);
+    compileAndEmit(next, combinator, thenResult, elseResult);
+  };
+
+  const moveCondition = (idx: number, dir: -1 | 1) => {
+    const target = idx + dir;
+    if (target < 0 || target >= conditions.length) return;
+    const next = [...conditions];
+    const tmp = next[idx];
+    next[idx] = next[target];
+    next[target] = tmp;
+    setConditions(next);
+    compileAndEmit(next, combinator, thenResult, elseResult);
+  };
+
+  const updateCondition = (id: string, patch: Partial<RuleConditionRow>) => {
+    const next = conditions.map((c) => (c.id === id ? { ...c, ...patch } : c));
+    setConditions(next);
+    compileAndEmit(next, combinator, thenResult, elseResult);
+  };
+
+  return (
+    <div className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-3">
+      <div className="flex items-center justify-between">
+        <span className="font-semibold text-xs text-slate-800">
+          Visual Rule Conditions (AND / OR Builder)
+        </span>
+        <div className="flex items-center gap-1.5">
+          <Select
+            value={combinator}
+            onValueChange={(v: 'AND' | 'OR') => {
+              setCombinator(v);
+              compileAndEmit(conditions, v, thenResult, elseResult);
+            }}
+          >
+            <SelectTrigger className="h-7 text-[11px] w-24 bg-white">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="AND">Match ALL (AND)</SelectItem>
+              <SelectItem value="OR">Match ANY (OR)</SelectItem>
+            </SelectContent>
+          </Select>
+          <Button type="button" variant="outline" size="sm" className="h-7 text-[11px] bg-white" onClick={addCondition}>
+            <Plus className="h-3 w-3 mr-1" /> Add Condition
+          </Button>
+        </div>
+      </div>
+
+      <div className="space-y-2">
+        {conditions.map((cond, idx) => (
+          <div key={cond.id} className="grid grid-cols-12 gap-1.5 items-center bg-white p-2 rounded-lg border border-slate-200">
+            <div className="col-span-5">
+              <Select value={cond.variable} onValueChange={(v) => updateCondition(cond.id, { variable: v })}>
+                <SelectTrigger className="h-7 text-[11px] bg-white">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {APPROVED_VARIABLES.map((v) => (
+                    <SelectItem key={v.id} value={v.id}>
+                      {v.label} ({v.id})
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="col-span-2">
+              <Select
+                value={cond.operator}
+                onValueChange={(v: any) => updateCondition(cond.id, { operator: v })}
+              >
+                <SelectTrigger className="h-7 text-[11px] bg-white font-mono">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value=">=">&gt;=</SelectItem>
+                  <SelectItem value="<=">&lt;=</SelectItem>
+                  <SelectItem value="==">==</SelectItem>
+                  <SelectItem value="!=">!=</SelectItem>
+                  <SelectItem value=">">&gt;</SelectItem>
+                  <SelectItem value="<">&lt;</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="col-span-3">
+              <Input
+                type="text"
+                className="h-7 text-[11px] font-mono bg-white"
+                value={cond.value}
+                placeholder="Value or variable"
+                onChange={(e) => updateCondition(cond.id, { value: e.target.value })}
+              />
+            </div>
+            <div className="col-span-2 flex items-center justify-end gap-0.5">
+              <Button type="button" variant="ghost" size="sm" className="h-6 px-1 text-[10px]" onClick={() => moveCondition(idx, -1)} disabled={idx === 0}>
+                ↑
+              </Button>
+              <Button type="button" variant="ghost" size="sm" className="h-6 px-1 text-[10px]" onClick={() => moveCondition(idx, 1)} disabled={idx === conditions.length - 1}>
+                ↓
+              </Button>
+              <Button type="button" variant="ghost" size="sm" className="h-6 px-1 text-[10px] text-rose-600" onClick={() => removeCondition(cond.id)} disabled={conditions.length <= 1}>
+                ×
+              </Button>
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 bg-white p-2.5 rounded-lg border border-slate-200">
+        <div>
+          <Label className="text-[11px] font-semibold text-emerald-800 block mb-1">Then Result (₹ or Expression)</Label>
+          <Input
+            type="text"
+            className="h-8 text-xs font-mono"
+            value={thenResult}
+            onChange={(e) => {
+              setThenResult(e.target.value);
+              compileAndEmit(conditions, combinator, e.target.value, elseResult);
+            }}
+          />
+        </div>
+        <div>
+          <Label className="text-[11px] font-semibold text-slate-600 block mb-1">Else Result (₹ or Expression)</Label>
+          <Input
+            type="text"
+            className="h-8 text-xs font-mono"
+            value={elseResult}
+            onChange={(e) => {
+              setElseResult(e.target.value);
+              compileAndEmit(conditions, combinator, thenResult, e.target.value);
+            }}
+          />
+        </div>
       </div>
     </div>
   );

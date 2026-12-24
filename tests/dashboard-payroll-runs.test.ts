@@ -58,8 +58,9 @@ describe('Dashboard Payroll Run Count & Status Accuracy (Isolated SQLite)', () =
         status TEXT DEFAULT 'active'
       );
       INSERT INTO client_companies (id, code, name, status) VALUES
-        ('c1', 'CC-001', 'Alpha Corp', 'active'),
-        ('c2', 'CC-002', 'Beta Corp', 'active');
+        ('c1', 'CC-001', 'Ammega Pattravakkam', 'active'),
+        ('c2', 'CC-002', 'Ammega Poonamalae', 'active'),
+        ('c3', 'CC-003', 'No Payroll Co', 'active');
 
       CREATE TABLE employees (
         id TEXT PRIMARY KEY,
@@ -69,12 +70,14 @@ describe('Dashboard Payroll Run Count & Status Accuracy (Isolated SQLite)', () =
         current_client_id TEXT,
         date_of_joining TEXT,
         relieving_date TEXT,
-        spot_resignation_date TEXT
+        spot_resignation_date TEXT,
+        pf_applicable INTEGER DEFAULT 0,
+        esi_applicable INTEGER DEFAULT 0
       );
-      INSERT INTO employees (id, employee_code, name, current_client_id) VALUES
-        ('e1', 'A001', 'Alice', 'c1'),
-        ('e2', 'A002', 'Bob', 'c1'),
-        ('e3', 'B001', 'Charlie', 'c2');
+      INSERT INTO employees (id, employee_code, name, current_client_id, pf_applicable, esi_applicable) VALUES
+        ('e1', 'A001', 'Alice', 'c1', 1, 1),
+        ('e2', 'A002', 'Bob', 'c1', 1, 0),
+        ('e3', 'B001', 'Charlie', 'c2', 0, 1);
 
       CREATE TABLE salary_structures (
         id TEXT PRIMARY KEY,
@@ -112,7 +115,11 @@ describe('Dashboard Payroll Run Count & Status Accuracy (Isolated SQLite)', () =
       CREATE TABLE payroll_employee_details (
         id TEXT PRIMARY KEY,
         payroll_run_id TEXT,
-        employee_id TEXT
+        employee_id TEXT,
+        earned_gross_paise INTEGER DEFAULT 0,
+        total_deductions_paise INTEGER DEFAULT 0,
+        net_payable_paise INTEGER DEFAULT 0,
+        snapshot_json TEXT
       );
 
       -- 2026-10: 1 locked (c1, 2 employees), 1 draft (c2, 1 employee), 1 cancelled (c2), 1 failed (c1)
@@ -126,11 +133,11 @@ describe('Dashboard Payroll Run Count & Status Accuracy (Isolated SQLite)', () =
 
       -- Multiple employee rows per run must NOT inflate payroll run count
       INSERT INTO payroll_employee_details VALUES
-        ('ped_1', 'pr_1', 'e1'),
-        ('ped_2', 'pr_1', 'e2'),
-        ('ped_3', 'pr_2', 'e3'),
-        ('ped_4', 'pr_5', 'e1'),
-        ('ped_5', 'pr_5', 'e2');
+        ('ped_1', 'pr_1', 'e1', 1500000, 150000, 1350000, '{"earnedBasic":10000,"earnedDa":5000,"earnedHra":0,"earnedConveyance":0,"empPf":1200,"empEsi":300,"totalDeductions":1500,"totalEarnings":15000,"netPay":13500,"configuredComponents":["basic","da"]}'),
+        ('ped_2', 'pr_1', 'e2', 1500000, 150000, 1350000, '{"earnedBasic":10000,"earnedDa":5000,"earnedHra":0,"earnedConveyance":0,"empPf":1200,"empEsi":300,"totalDeductions":1500,"totalEarnings":15000,"netPay":13500,"configuredComponents":["basic","da"]}'),
+        ('ped_3', 'pr_2', 'e3', 1500000, 150000, 1350000, '{"earnedBasic":9000,"earnedDa":4000,"earnedConveyance":2000,"empPf":0,"empEsi":150,"totalDeductions":1500,"totalEarnings":15000,"netPay":13500,"configuredComponents":["basic","da","conveyance"]}'),
+        ('ped_4', 'pr_5', 'e1', 1600000, 160000, 1440000, NULL),
+        ('ped_5', 'pr_5', 'e2', 1600000, 160000, 1440000, NULL);
     `);
   });
 
@@ -181,5 +188,21 @@ describe('Dashboard Payroll Run Count & Status Accuracy (Isolated SQLite)', () =
     expect(jsonDec.stats.payrollRunCount).toBe(1);
     expect(jsonDec.stats.completedPayrollRuns).toBe(1);
     expect(jsonDec.stats.totalCompletedRunsAllPeriods).toBe(3);
+
+    // Company with no payroll run (c3)
+    const reqC3 = new Request('http://localhost:3002/api/v1/dashboard/stats?period=2026-10&clientId=c3');
+    const resC3 = await GET(reqC3 as any);
+    const jsonC3 = await resC3.json();
+    expect(jsonC3.stats.payrollRunCount).toBe(0);
+    expect(jsonC3.stats.financialSummary.hasPayrollRun).toBe(false);
+    expect(jsonC3.stats.financialSummary.grossEarnings).toBe(0);
+
+    // Financial & compliance isolation for c1 in 2026-10 (no conveyance, no hra)
+    expect(jsonC1.stats.financialSummary.hasPayrollRun).toBe(true);
+    expect(jsonC1.stats.financialSummary.basicEarnings).toBe(20000);
+    expect(jsonC1.stats.financialSummary.daEarnings).toBe(10000);
+    expect(jsonC1.stats.financialSummary.applicableComponents).toEqual(['basic', 'da']);
+    expect(jsonC1.stats.complianceSummary.pfApplicable).toBe(2);
+    expect(jsonC1.stats.complianceSummary.esiApplicable).toBe(1);
   });
 });

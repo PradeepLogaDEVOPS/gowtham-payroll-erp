@@ -27,7 +27,8 @@ interface WorkCalendarConfigModalProps {
   selectedMonth: string;
   weeklyOffDays: number[];
   payrollSalaryDivisor?: number | null;
-  onSave: (days: number[], payrollSalaryDivisor?: number | null) => void;
+  manualScheduledWorkingDays?: number | null;
+  onSave: (days: number[], payrollSalaryDivisor?: number | null, manualScheduledWorkingDays?: number | null) => void;
   clients?: Array<{ id: string; name: string }>;
 }
 
@@ -37,12 +38,16 @@ export function WorkCalendarConfigModal({
   selectedMonth,
   weeklyOffDays,
   payrollSalaryDivisor = null,
+  manualScheduledWorkingDays = null,
   onSave,
   clients = [],
 }: WorkCalendarConfigModalProps) {
   const [selectedDays, setSelectedDays] = useState<number[]>(weeklyOffDays || [0]);
   const [divisorInput, setDivisorInput] = useState<string>(
     payrollSalaryDivisor && payrollSalaryDivisor > 0 ? String(payrollSalaryDivisor) : ''
+  );
+  const [manualSchedInput, setManualSchedInput] = useState<string>(
+    manualScheduledWorkingDays && manualScheduledWorkingDays > 0 ? String(manualScheduledWorkingDays) : ''
   );
 
   // Sync state when modal opens
@@ -52,13 +57,36 @@ export function WorkCalendarConfigModal({
       setDivisorInput(
         payrollSalaryDivisor && payrollSalaryDivisor > 0 ? String(payrollSalaryDivisor) : ''
       );
+      setManualSchedInput(
+        manualScheduledWorkingDays && manualScheduledWorkingDays > 0 ? String(manualScheduledWorkingDays) : ''
+      );
     }
-  }, [open, weeklyOffDays, payrollSalaryDivisor]);
+  }, [open, weeklyOffDays, payrollSalaryDivisor, manualScheduledWorkingDays]);
+
+  const parsedManualSched = useMemo(() => {
+    const t = manualSchedInput.trim();
+    if (!t) return null;
+    const n = Number(t);
+    return Number.isFinite(n) ? n : NaN;
+  }, [manualSchedInput]);
 
   // Live preview calculations
   const previewMetrics = useMemo(() => {
-    return calculateMonthCalendarMetrics(selectedMonth, selectedDays);
-  }, [selectedMonth, selectedDays]);
+    return calculateMonthCalendarMetrics(selectedMonth, {
+      policyType: 'weekday_pattern',
+      weeklyOffWeekdays: selectedDays,
+      manualScheduledWorkingDays:
+        parsedManualSched !== null && !Number.isNaN(parsedManualSched) ? parsedManualSched : null,
+    });
+  }, [selectedMonth, selectedDays, parsedManualSched]);
+
+  const manualSchedValidationError = useMemo(() => {
+    if (parsedManualSched === null) return null;
+    if (Number.isNaN(parsedManualSched) || parsedManualSched < 1 || parsedManualSched > previewMetrics.totalCalendarDays) {
+      return `Must be between 1 and ${previewMetrics.totalCalendarDays} calendar days.`;
+    }
+    return null;
+  }, [parsedManualSched, previewMetrics.totalCalendarDays]);
 
   const toggleDay = (dayIndex: number) => {
     setSelectedDays((prev) => {
@@ -73,19 +101,28 @@ export function WorkCalendarConfigModal({
   };
 
   const handleApply = () => {
+    if (manualSchedValidationError) return;
     const trimmed = divisorInput.trim();
     const parsedDivisor = trimmed ? Number(trimmed) : null;
     const validDivisor =
       parsedDivisor !== null && Number.isFinite(parsedDivisor) && parsedDivisor > 0
         ? parsedDivisor
         : null;
-    onSave(selectedDays, validDivisor);
+    const validManualSched =
+      parsedManualSched !== null &&
+      !Number.isNaN(parsedManualSched) &&
+      parsedManualSched >= 1 &&
+      parsedManualSched <= previewMetrics.totalCalendarDays
+        ? parsedManualSched
+        : null;
+    onSave(selectedDays, validDivisor, validManualSched);
     onOpenChange(false);
   };
 
   const handleResetDefault = () => {
     setSelectedDays([0]);
     setDivisorInput('');
+    setManualSchedInput('');
   };
 
   return (
@@ -188,7 +225,19 @@ export function WorkCalendarConfigModal({
                 </span>
               </div>
               <div className="bg-white p-2 rounded-lg border border-indigo-200 shadow-2xs">
-                <span className="text-[10px] text-indigo-700 block font-bold">Sched. Working Days</span>
+                <div className="flex items-center justify-center gap-1">
+                  <span className="text-[10px] text-indigo-700 font-bold">Sched. Working Days</span>
+                  <Badge
+                    variant="outline"
+                    className={`text-[9px] px-1 py-0 ${
+                      previewMetrics.isScheduledWorkingDaysManual
+                        ? 'bg-amber-50 text-amber-800 border-amber-300'
+                        : 'bg-slate-50 text-slate-600 border-slate-200'
+                    }`}
+                  >
+                    {previewMetrics.isScheduledWorkingDaysManual ? 'Manual' : 'Auto'}
+                  </Badge>
+                </div>
                 <span className="font-black font-mono text-indigo-950 text-sm">
                   {previewMetrics.scheduledWorkingDays}
                 </span>
@@ -196,9 +245,64 @@ export function WorkCalendarConfigModal({
             </div>
 
             <div className="text-[10px] text-slate-500 pt-1 text-center font-mono">
-              Formula: {previewMetrics.totalCalendarDays} (Calendar) − {previewMetrics.weeklyOffDays} (Weekly Offs) ={' '}
-              <strong className="text-indigo-900">{previewMetrics.scheduledWorkingDays} Scheduled Working Days</strong>
+              {previewMetrics.isScheduledWorkingDaysManual ? (
+                <>
+                  Manual Override: <strong className="text-amber-800">{previewMetrics.scheduledWorkingDays} days</strong>{' '}
+                  (Auto was {previewMetrics.autoScheduledWorkingDays}; Weekly Offs remain {previewMetrics.weeklyOffDays})
+                </>
+              ) : (
+                <>
+                  Formula: {previewMetrics.totalCalendarDays} (Calendar) − {previewMetrics.weeklyOffDays} (Weekly Offs) ={' '}
+                  <strong className="text-indigo-900">{previewMetrics.scheduledWorkingDays} Scheduled Working Days</strong>
+                </>
+              )}
             </div>
+          </div>
+
+          {/* Manual Scheduled Working Days Override */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <Label htmlFor="manual-scheduled-working-days" className="text-[11px] font-semibold text-slate-700 flex items-center gap-1.5">
+                <span>Scheduled Working Days (Manual Override) — Optional</span>
+                <Badge
+                  variant="outline"
+                  className={`text-[9px] px-1.5 py-0 ${
+                    parsedManualSched !== null && !manualSchedValidationError
+                      ? 'bg-amber-50 text-amber-800 border-amber-300'
+                      : 'bg-slate-50 text-slate-500 border-slate-200'
+                  }`}
+                >
+                  {parsedManualSched !== null && !manualSchedValidationError ? 'Manual' : 'Automatic'}
+                </Badge>
+              </Label>
+              {manualSchedInput.trim() !== '' && (
+                <button
+                  type="button"
+                  onClick={() => setManualSchedInput('')}
+                  className="text-[10px] text-indigo-700 hover:underline font-semibold"
+                >
+                  Clear Override
+                </button>
+              )}
+            </div>
+            <Input
+              id="manual-scheduled-working-days"
+              type="number"
+              min="1"
+              max={previewMetrics.totalCalendarDays}
+              step="1"
+              placeholder={`Automatic (${previewMetrics.autoScheduledWorkingDays ?? previewMetrics.scheduledWorkingDays} days)`}
+              value={manualSchedInput}
+              onChange={(e) => setManualSchedInput(e.target.value)}
+              className={`h-8 text-xs font-mono ${manualSchedValidationError ? 'border-rose-400' : ''}`}
+            />
+            {manualSchedValidationError ? (
+              <p className="text-[10px] text-rose-600 font-medium">{manualSchedValidationError}</p>
+            ) : (
+              <p className="text-[10px] text-slate-500">
+                Overrides Scheduled Working Days only for this company &amp; month without changing Weekly Offs ({previewMetrics.weeklyOffDays}) or Payroll Salary Divisor.
+              </p>
+            )}
           </div>
 
           {/* Payroll Salary Divisor (Monthly Proration Override) */}
@@ -255,6 +359,7 @@ export function WorkCalendarConfigModal({
             <Button
               type="button"
               size="sm"
+              disabled={Boolean(manualSchedValidationError)}
               onClick={handleApply}
               className="h-8 text-xs font-semibold bg-[#14263F] text-white hover:bg-[#1b3252]"
             >

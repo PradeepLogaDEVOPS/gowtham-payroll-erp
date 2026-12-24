@@ -583,7 +583,9 @@ export default function DashboardPage() {
 
     // --- Widget 6: Employees by Client ---
     if (widget.type === 'employeesByClient') {
-      const clientRows = stats?.allClients ?? stats?.clients ?? [];
+      const allRows = stats?.allClients ?? stats?.clients ?? [];
+      const clientRows =
+        selectedClientId !== 'all' ? allRows.filter((c) => c.id === selectedClientId) : allRows;
       return (
         <Card
           key={key}
@@ -778,11 +780,25 @@ export default function DashboardPage() {
     // --- Widget 8: Recent Activity ---
     if (widget.type === 'recentActivity') {
       const canViewAllLogs = userDoc?.role === 'superAdmin';
+      const scopedLogs =
+        selectedClientId !== 'all'
+          ? auditLogs.filter((l) => !l.clientId || l.clientId === selectedClientId)
+          : auditLogs;
+      const resolveActivityHref = (mod: string) => {
+        const m = (mod || '').toLowerCase();
+        const qs = selectedClientId !== 'all' ? `?clientId=${encodeURIComponent(selectedClientId)}` : '';
+        if (m.includes('payroll')) return `/payroll?period=${encodeURIComponent(selectedPeriod)}${selectedClientId !== 'all' ? `&clientId=${encodeURIComponent(selectedClientId)}` : ''}`;
+        if (m.includes('salary')) return `/salary${qs}`;
+        if (m.includes('attendance')) return `/attendance${qs}`;
+        if (m.includes('employee')) return `/employees${qs}`;
+        if (m.includes('client')) return '/clients';
+        return '/payroll';
+      };
       return (
         <Card
           key={key}
           {...cardProps}
-          className="sm:col-span-2 lg:col-span-4 bg-white border rounded-xl overflow-hidden shadow-sm h-full flex flex-col"
+          className="sm:col-span-2 lg:col-span-2 bg-white border rounded-xl overflow-hidden shadow-sm h-full flex flex-col"
           style={{ borderColor: '#E4E7EC', boxShadow: '0 1px 3px rgba(20,38,63,0.08)' }}
         >
           <CardHeader className="px-5 py-3.5 border-b" style={{ borderColor: '#E4E7EC' }}>
@@ -818,15 +834,19 @@ export default function DashboardPage() {
                 <Skeleton className="h-6 w-full" />
                 <Skeleton className="h-6 w-full" />
               </div>
-            ) : auditLogs.length === 0 ? (
+            ) : scopedLogs.length === 0 ? (
               <div className="py-8 text-center">
                 <Activity className="h-6 w-6 mx-auto mb-2 opacity-30" style={{ color: '#14263F' }} />
                 <p className="text-xs" style={{ color: '#64748B' }}>No operational payroll activity recorded yet</p>
               </div>
             ) : (
               <ul className="divide-y divide-[#E4E7EC] max-h-60 overflow-y-auto">
-                {auditLogs.map((log) => (
-                  <li key={log.id} className="py-2.5 px-1">
+                {scopedLogs.map((log) => (
+                  <li
+                    key={log.id}
+                    onClick={() => router.push(resolveActivityHref(log.module))}
+                    className="py-2.5 px-1.5 rounded hover:bg-slate-50 cursor-pointer transition-colors"
+                  >
                     <div className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-0.5 sm:gap-4">
                       <p className="text-sm min-w-0 truncate" style={{ color: '#253247' }}>
                         <span className="font-semibold" style={{ color: '#14263F' }}>{log.userEmail}</span>{' '}
@@ -1026,9 +1046,13 @@ export default function DashboardPage() {
               className="h-9 px-4 text-xs font-semibold rounded-lg shadow-sm transition-colors"
               style={{ background: '#14263F', color: '#FFFFFF' }}
             >
-              <Link href="/payroll">
+              <Link
+                href={`/payroll?period=${encodeURIComponent(selectedPeriod)}${
+                  selectedClientId !== 'all' ? `&clientId=${encodeURIComponent(selectedClientId)}` : ''
+                }`}
+              >
                 <CreditCard className="h-4 w-4 mr-1.5" />
-                Payroll
+                Process Payroll
               </Link>
             </Button>
           </div>
@@ -1067,6 +1091,7 @@ export default function DashboardPage() {
               id="dash-company"
               value={selectedClientId}
               onChange={(e) => {
+                setStats(null);
                 setSelectedClientId(e.target.value);
                 setSelectedDate('');
               }}
@@ -1142,9 +1167,272 @@ export default function DashboardPage() {
         </Card>
       ) : null}
 
-      {/* Main Grid: Render restored widgets adhering to original layout and order */}
+      {/* Main Grid: Row 1 + Remaining Customizable Widgets */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {orderedWidgets.map((w) => renderWidget(w))}
+        {orderedWidgets
+          .filter((w) => !['employeesByClient', 'recentActivity', 'currentPayroll', 'payslipSummary'].includes(w.type))
+          .map((w) => renderWidget(w))}
+      </div>
+
+      {/* Row 2: Payroll Financial Summary */}
+      {(() => {
+        const fin = stats?.financialSummary;
+        const scopeName = selectedClientName || 'All Companies';
+        const periodQs = `period=${encodeURIComponent(selectedPeriod)}${
+          selectedClientId !== 'all' ? `&clientId=${encodeURIComponent(selectedClientId)}` : ''
+        }`;
+        const fmtRupees = (n: number) =>
+          `₹${Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+        const compSet = new Set(fin?.applicableComponents || []);
+        const earningCards = [
+          { key: 'basic', label: 'Basic Earnings', val: fin?.basicEarnings ?? 0 },
+          { key: 'da', label: 'DA Earnings', val: fin?.daEarnings ?? 0 },
+          { key: 'hra', label: 'HRA', val: fin?.hra ?? 0 },
+          { key: 'conveyance', label: 'Conveyance', val: fin?.conveyance ?? 0 },
+          { key: 'other_allowance', label: 'Other Allowances', val: fin?.otherAllowances ?? 0 },
+          { key: 'variable_transport', label: 'Variable Transport Allowance', val: fin?.variableTransport ?? 0 },
+          { key: 'washing_allowance', label: 'Washing Allowance', val: fin?.washingAllowance ?? 0 },
+        ].filter((c) => compSet.has(c.key) || c.val > 0);
+
+        return (
+          <Card
+            className="bg-white border rounded-xl overflow-hidden shadow-sm"
+            style={{ borderColor: '#E4E7EC', boxShadow: '0 1px 3px rgba(20,38,63,0.08)' }}
+          >
+            <CardHeader className="px-5 py-3.5 border-b" style={{ borderColor: '#E4E7EC' }}>
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <CardTitle className="text-sm font-semibold truncate" style={{ color: '#14263F' }}>
+                    Payroll Financial Summary – {scopeName} – {periodLabel}
+                  </CardTitle>
+                  {fin?.isDraft && (
+                    <Badge variant="outline" className="text-[10px] bg-amber-50 text-amber-800 border-amber-200">
+                      Draft Figures
+                    </Badge>
+                  )}
+                  <PayrollStatusBadge status={stats?.payrollStatus ?? null} />
+                </div>
+                <Link
+                  href={`/payroll?tab=history&${periodQs}`}
+                  className="text-xs font-medium hover:underline flex items-center gap-1 whitespace-nowrap"
+                  style={{ color: '#14263F' }}
+                >
+                  Open Payroll History
+                  <ArrowRight className="h-3 w-3" />
+                </Link>
+              </div>
+            </CardHeader>
+            <CardContent className="p-5">
+              {statsLoading ? (
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+                  <Skeleton className="h-16 w-full" />
+                  <Skeleton className="h-16 w-full" />
+                  <Skeleton className="h-16 w-full" />
+                  <Skeleton className="h-16 w-full" />
+                  <Skeleton className="h-16 w-full" />
+                  <Skeleton className="h-16 w-full" />
+                </div>
+              ) : loadError && !stats ? (
+                <p className="text-xs text-red-600 py-4 text-center">{loadError}</p>
+              ) : fin && fin.hasPayrollRun ? (
+                <div className="space-y-4">
+                  {earningCards.length > 0 && (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+                      {earningCards.map((item) => (
+                        <div
+                          key={item.key}
+                          onClick={() => router.push(`/payroll?tab=history&${periodQs}`)}
+                          className="rounded-lg border p-3 cursor-pointer hover:border-[#14263F]/40 transition-colors bg-slate-50/50"
+                          style={{ borderColor: '#E4E7EC' }}
+                        >
+                          <p className="text-[11px] font-medium text-slate-500">{item.label}</p>
+                          <p className="text-base font-bold tabular-nums mt-0.5" style={{ color: '#14263F' }}>
+                            {fmtRupees(item.val)}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 pt-1">
+                    <div
+                      onClick={() => router.push(`/payroll?tab=history&${periodQs}`)}
+                      className="rounded-lg border p-3 cursor-pointer hover:border-[#14263F]/40 transition-colors"
+                      style={{ borderColor: '#E4E7EC' }}
+                    >
+                      <p className="text-[11px] font-semibold uppercase text-slate-500">Gross Earnings</p>
+                      <p className="text-lg font-bold tabular-nums mt-0.5" style={{ color: '#14263F' }}>
+                        {fmtRupees(fin.grossEarnings)}
+                      </p>
+                    </div>
+                    <div
+                      onClick={() => router.push(`/payroll?tab=history&${periodQs}`)}
+                      className="rounded-lg border p-3 cursor-pointer hover:border-[#14263F]/40 transition-colors"
+                      style={{ borderColor: '#E4E7EC' }}
+                    >
+                      <p className="text-[11px] font-semibold uppercase text-slate-500">PF Deduction</p>
+                      <p className="text-lg font-bold tabular-nums mt-0.5 text-slate-800">
+                        {fmtRupees(fin.pfDeduction)}
+                      </p>
+                    </div>
+                    <div
+                      onClick={() => router.push(`/payroll?tab=history&${periodQs}`)}
+                      className="rounded-lg border p-3 cursor-pointer hover:border-[#14263F]/40 transition-colors"
+                      style={{ borderColor: '#E4E7EC' }}
+                    >
+                      <p className="text-[11px] font-semibold uppercase text-slate-500">ESI Deduction</p>
+                      <p className="text-lg font-bold tabular-nums mt-0.5 text-slate-800">
+                        {fmtRupees(fin.esiDeduction)}
+                      </p>
+                    </div>
+                    <div
+                      onClick={() => router.push(`/payroll?tab=history&${periodQs}`)}
+                      className="rounded-lg border p-3 cursor-pointer hover:border-[#14263F]/40 transition-colors"
+                      style={{ borderColor: '#E4E7EC' }}
+                    >
+                      <p className="text-[11px] font-semibold uppercase text-slate-500">Other &amp; Total Ded.</p>
+                      <p className="text-lg font-bold tabular-nums mt-0.5 text-red-600">
+                        {fmtRupees(fin.totalDeductions)}
+                      </p>
+                      <p className="text-[10px] text-slate-500 tabular-nums">
+                        Other: {fmtRupees(fin.otherDeductions)}
+                      </p>
+                    </div>
+                    <div
+                      onClick={() => router.push(`/payroll?tab=history&${periodQs}`)}
+                      className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 cursor-pointer hover:border-emerald-400 transition-colors"
+                    >
+                      <p className="text-[11px] font-semibold uppercase text-emerald-800">Net Payable</p>
+                      <p className="text-lg font-bold tabular-nums mt-0.5 text-emerald-700">
+                        {fmtRupees(fin.netPayable)}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="py-5 text-center">
+                  <CreditCard className="h-6 w-6 mx-auto mb-2 opacity-30" style={{ color: '#14263F' }} />
+                  <p className="text-sm font-medium text-slate-600">
+                    No payroll run exists for this company and period ({scopeName} · {periodLabel}).
+                  </p>
+                  <Button asChild size="sm" variant="outline" className="mt-3 h-8 text-xs">
+                    <Link href={`/payroll?${periodQs}`}>Process Payroll</Link>
+                  </Button>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        );
+      })()}
+
+      {/* Row 3: Payroll Workflow Status */}
+      {(() => {
+        const wf = stats?.workflowSummary;
+        const periodQs = `period=${encodeURIComponent(selectedPeriod)}${
+          selectedClientId !== 'all' ? `&clientId=${encodeURIComponent(selectedClientId)}` : ''
+        }`;
+        return (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <Card
+              onClick={() => router.push(`/payroll?${periodQs}`)}
+              className="bg-white border rounded-xl p-5 cursor-pointer hover:border-[#14263F]/40 transition-colors shadow-sm"
+              style={{ borderColor: '#E4E7EC' }}
+            >
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Draft Payroll</p>
+              <p className="text-2xl font-bold tabular-nums mt-2" style={{ color: '#14263F' }}>
+                {statsLoading ? '…' : (wf?.draftCount ?? 0).toLocaleString('en-IN')}
+              </p>
+              <p className="text-xs text-slate-500 mt-1 tabular-nums">
+                {formatCurrency(wf?.draftAmount ?? 0)} · Open draft
+              </p>
+            </Card>
+            <Card
+              onClick={() => router.push(`/payroll?${periodQs}`)}
+              className="bg-white border rounded-xl p-5 cursor-pointer hover:border-[#14263F]/40 transition-colors shadow-sm"
+              style={{ borderColor: '#E4E7EC' }}
+            >
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Pending Payroll</p>
+              <p className="text-2xl font-bold tabular-nums mt-2 text-amber-700">
+                {statsLoading ? '…' : (wf?.pendingCount ?? 0).toLocaleString('en-IN')}
+              </p>
+              <p className="text-xs text-slate-500 mt-1 tabular-nums">
+                {formatCurrency(wf?.pendingAmount ?? 0)} · Validation / Review
+              </p>
+            </Card>
+            <Card
+              onClick={() => router.push(`/payroll?tab=history&${periodQs}`)}
+              className="bg-white border rounded-xl p-5 cursor-pointer hover:border-[#14263F]/40 transition-colors shadow-sm"
+              style={{ borderColor: '#E4E7EC' }}
+            >
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Completed Payroll</p>
+              <p className="text-2xl font-bold tabular-nums mt-2 text-emerald-700">
+                {statsLoading ? '…' : (wf?.completedCount ?? 0).toLocaleString('en-IN')}
+              </p>
+              <p className="text-xs text-slate-500 mt-1 tabular-nums">
+                {formatCurrency(wf?.completedAmount ?? 0)} · Finalized / Locked
+              </p>
+            </Card>
+            <Card
+              onClick={() => router.push(`/payslips?${periodQs}`)}
+              className="bg-white border rounded-xl p-5 cursor-pointer hover:border-[#14263F]/40 transition-colors shadow-sm"
+              style={{ borderColor: '#E4E7EC' }}
+            >
+              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Payslip Status</p>
+              <p className="text-2xl font-bold tabular-nums mt-2" style={{ color: '#14263F' }}>
+                {statsLoading ? '…' : `${(wf?.payslipsGenerated ?? 0).toLocaleString('en-IN')} / ${(wf?.payslipsPending ?? 0).toLocaleString('en-IN')}`}
+              </p>
+              <p className="text-xs text-slate-500 mt-1">Generated / Pending</p>
+            </Card>
+          </div>
+        );
+      })()}
+
+      {/* Row 4: Employee & Compliance Summary */}
+      {(() => {
+        const cmp = stats?.complianceSummary;
+        const clientQs = selectedClientId !== 'all' ? `clientId=${encodeURIComponent(selectedClientId)}` : '';
+        const periodQs = `period=${encodeURIComponent(selectedPeriod)}${clientQs ? `&${clientQs}` : ''}`;
+        const dateQs = stats?.dailyAttendance?.selectedDate
+          ? `date=${encodeURIComponent(stats.dailyAttendance.selectedDate)}${clientQs ? `&${clientQs}` : ''}`
+          : clientQs;
+        const items = [
+          { label: 'With Salary Structure', val: cmp?.withSalaryStructure ?? stats?.employeesWithSalaryStructure ?? 0, href: `/salary?tab=master${clientQs ? `&${clientQs}` : ''}` },
+          { label: 'Missing Salary Structure', val: cmp?.missingSalaryStructure ?? stats?.employeesMissingSalaryStructure ?? 0, href: `/salary?tab=master&filter=missing${clientQs ? `&${clientQs}` : ''}`, warn: true },
+          { label: 'PF Applicable Employees', val: cmp?.pfApplicable ?? 0, href: `/employees?pf=yes${clientQs ? `&${clientQs}` : ''}` },
+          { label: 'ESI Applicable Employees', val: cmp?.esiApplicable ?? 0, href: `/employees?esi=yes${clientQs ? `&${clientQs}` : ''}` },
+          { label: 'Attendance Exceptions', val: cmp?.attendanceExceptions ?? 0, href: `/attendance?filter=exceptions${dateQs ? `&${dateQs}` : ''}`, warn: true },
+          { label: 'Pending Payroll Processing', val: cmp?.pendingPayrollProcessing ?? 0, href: `/payroll?${periodQs}` },
+        ];
+        return (
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+            {items.map((item) => (
+              <Card
+                key={item.label}
+                onClick={() => router.push(item.href)}
+                className="bg-white border rounded-xl p-4 cursor-pointer hover:border-[#14263F]/40 transition-colors shadow-sm"
+                style={{ borderColor: '#E4E7EC' }}
+              >
+                <p className="text-[10.5px] font-semibold uppercase tracking-wide text-slate-500 leading-tight">
+                  {item.label}
+                </p>
+                <p
+                  className={`text-xl font-bold tabular-nums mt-2 ${
+                    item.warn && item.val > 0 ? 'text-amber-700' : ''
+                  }`}
+                  style={!item.warn || item.val === 0 ? { color: '#14263F' } : undefined}
+                >
+                  {statsLoading ? '…' : item.val.toLocaleString('en-IN')}
+                </p>
+              </Card>
+            ))}
+          </div>
+        );
+      })()}
+
+      {/* Row 5: Employees by Client & Recent Payroll Activity */}
+      <div className="grid grid-cols-1 lg:grid-cols-4 gap-4">
+        {orderedWidgets
+          .filter((w) => w.type === 'employeesByClient' || w.type === 'recentActivity')
+          .map((w) => renderWidget(w))}
       </div>
 
       {/* Dialog for adding/editing widgets */}

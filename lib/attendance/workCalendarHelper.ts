@@ -61,6 +61,7 @@ export interface WorkCalendarConfigOptions {
   weeklyOffWeekdays?: number[]; // Weekday indices if using a weekday pattern (e.g. [0, 6])
   holidayDates?: string[]; // YYYY-MM-DD non-working full-day holiday dates
   payrollSalaryDivisor?: number | null; // Optional manual proration divisor (e.g. 30)
+  manualScheduledWorkingDays?: number | null; // Optional manual Scheduled Working Days override (1..totalCalendarDays)
   clientId?: string;
   clientName?: string;
   employeeId?: string;
@@ -75,7 +76,10 @@ export interface MonthCalendarMetrics {
   totalCalendarDays: number;
   weeklyOffDays: number; // Scheduled weekly off count for the month
   holidayDays: number; // Non-working full-day holidays not falling on weekly offs
-  scheduledWorkingDays: number; // totalCalendarDays − weeklyOffDays − holidayDays
+  scheduledWorkingDays: number; // totalCalendarDays − weeklyOffDays − holidayDays (or manual override)
+  autoScheduledWorkingDays?: number; // Always totalCalendarDays − weeklyOffDays − holidayDays
+  manualScheduledWorkingDays?: number | null; // Null when automatic; 1..totalCalendarDays when manual
+  isScheduledWorkingDaysManual?: boolean;
   payrollSalaryDivisor?: number | null; // Optional manual proration divisor (e.g. 30)
   policyType: WorkCalendarPolicyType;
   weeklyOffWeekdayNames: string[];
@@ -284,8 +288,16 @@ export function calculateMonthCalendarMetrics(
     }
   }
 
-  // Scheduled Working Days = Calendar Days − Scheduled Weekly Offs − non-overlapping Holidays
-  const scheduledWorkingDays = Math.max(0, totalCalendarDays - weeklyOffDays - holidayDays);
+  // Scheduled Working Days = Calendar Days − Scheduled Weekly Offs − non-overlapping Holidays (or Manual Override)
+  const autoScheduledWorkingDays = Math.max(0, totalCalendarDays - weeklyOffDays - holidayDays);
+  const rawManual = resolvedConfig?.manualScheduledWorkingDays;
+  const hasValidManual =
+    rawManual !== undefined &&
+    rawManual !== null &&
+    Number.isFinite(rawManual) &&
+    rawManual >= 1 &&
+    rawManual <= totalCalendarDays;
+  const scheduledWorkingDays = hasValidManual ? Number(rawManual) : autoScheduledWorkingDays;
   const isStandardPolicy = policyType === 'weekday_pattern' && weeklyOffWeekdayNames.length === 1 && weeklyOffWeekdayNames[0] === 'Sunday';
 
   return {
@@ -296,6 +308,9 @@ export function calculateMonthCalendarMetrics(
     weeklyOffDays,
     holidayDays,
     scheduledWorkingDays,
+    autoScheduledWorkingDays,
+    manualScheduledWorkingDays: hasValidManual ? Number(rawManual) : null,
+    isScheduledWorkingDaysManual: hasValidManual,
     payrollSalaryDivisor: resolvedConfig?.payrollSalaryDivisor ?? null,
     policyType,
     weeklyOffWeekdayNames,

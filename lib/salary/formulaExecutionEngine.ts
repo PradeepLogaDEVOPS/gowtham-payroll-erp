@@ -33,6 +33,7 @@ export interface EmployeeFormulaContext {
   actualHra: number;
   actualOtherAllowance: number;
   actualElWages: number;
+  actualConveyance?: number;
   totalActual: number;
   ratePerDay?: number;
   incentiveRatePerHour?: number;
@@ -92,6 +93,8 @@ export interface EmployeeExecutionSummary {
   earnedDa: number;
   earnedOtherAllowance: number;
   earnedElWages: number;
+  earnedHra?: number;
+  earnedConveyance?: number;
   bonus: number;
   incentive: number;
   attendanceBonus: number;
@@ -139,6 +142,7 @@ export class FormulaExecutionEngine {
         client_scope: string;
         effective_from: string | null;
         effective_to: string | null;
+        is_active?: number | null;
         created_at: string;
       }>;
       defsByCode: Map<
@@ -185,6 +189,7 @@ export class FormulaExecutionEngine {
         client_scope: string;
         effective_from: string | null;
         effective_to: string | null;
+        is_active?: number | null;
         created_at: string;
       }>(
         {
@@ -257,6 +262,7 @@ export class FormulaExecutionEngine {
       client_scope: string;
       effective_from: string | null;
       effective_to: string | null;
+      is_active?: number | null;
       created_at: string;
     }>;
     let def:
@@ -275,30 +281,45 @@ export class FormulaExecutionEngine {
       | null = null;
 
     if (preloaded) {
-      const matched = preloaded.versions.find(
+      // Company-specific active version always takes priority over Global Default ('all')
+      const companyMatched =
+        clientParam !== 'all'
+          ? preloaded.versions.find(
+              (v) =>
+                v.component_code === componentCode &&
+                v.client_scope === clientParam &&
+                (v.is_active === undefined || v.is_active === null || v.is_active === 1)
+            )
+          : undefined;
+      const globalMatched = preloaded.versions.find(
         (v) =>
           v.component_code === componentCode &&
-          (v.client_scope === 'all' || v.client_scope === clientParam)
+          (v.client_scope === 'all' || !v.client_scope) &&
+          (v.is_active === undefined || v.is_active === null || v.is_active === 1)
       );
+      const matched = companyMatched || globalMatched;
       versions = matched ? [matched] : [];
       def = preloaded.defsByCode.get(componentCode) || null;
     } else {
       const periodStart = `${period}-01`;
       const periodEnd = `${period}-31`;
 
-      versions = await queryAll(
+      const rawVersions = await queryAll<any>(
         {
           sql: `SELECT * FROM salary_component_formula_versions
                 WHERE component_code = ?
                   AND (client_scope = 'all' OR client_scope = ?)
                   AND (effective_from IS NULL OR effective_from <= ?)
                   AND (effective_to IS NULL OR effective_to >= ?)
-                ORDER BY version DESC, created_at DESC
-                LIMIT 1`,
-          args: [componentCode, clientParam, periodEnd, periodStart],
+                ORDER BY (CASE WHEN client_scope = ? THEN 0 ELSE 1 END) ASC, version DESC, created_at DESC`,
+          args: [componentCode, clientParam, periodEnd, periodStart, clientParam],
         },
         this.c
       );
+      const activeVersion = rawVersions.find(
+        (v) => v.is_active === undefined || v.is_active === null || v.is_active === 1
+      );
+      versions = activeVersion ? [activeVersion] : [];
 
       def = await queryOne(
         {
@@ -392,6 +413,7 @@ export class FormulaExecutionEngine {
       actual_hra: ctx.actualHra,
       actual_other_allowance: ctx.actualOtherAllowance,
       actual_el_wages: ctx.actualElWages,
+      actual_conveyance: ctx.actualConveyance || 0,
       total_actual: ctx.totalActual,
       rate_per_day: ctx.ratePerDay || 0,
       daily_rate: ctx.ratePerDay || 0,
@@ -404,6 +426,7 @@ export class FormulaExecutionEngine {
 
       calendar_days: calendarDays,
       scheduled_working_days: schedWorkingDays,
+      payroll_salary_divisor: basicDaDivisor,
       scheduled_weekly_off_days: ctx.scheduledWeeklyOffDays || 4,
       working_days: ctx.workingDays,
       payable_days: ctx.payableDays,
@@ -613,6 +636,57 @@ export class FormulaExecutionEngine {
     variableContext['earnedOtherAllowance'] = earnedOtherAllowance;
 
     // ─────────────────────────────────────────────────────────────
+    // 3b. Evaluate Earned HRA (Formula if configured, else preserve manual/ctx value)
+    // ─────────────────────────────────────────────────────────────
+    const hraFormula = await this.getActiveFormula('hra', ctx.month, ctx.clientId);
+    let earnedHra = ctx.earnedHra || 0;
+    if (hraFormula && hraFormula.formulaText) {
+      formulaVersions['hra'] = hraFormula.version;
+      const hRes = testFormula(hraFormula.formulaText, variableContext);
+      if (hRes.success && hRes.result !== undefined) {
+        earnedHra = Math.round(hRes.result);
+        calculationDetails['hra'] = {
+          code: 'hra',
+          amount: earnedHra,
+          version: hraFormula.version,
+          formulaText: hraFormula.formulaText,
+          formulaName: hraFormula.formulaName,
+          isAutoCalculated: true,
+          isOverridden: false,
+          eligible: true,
+          inputs: variableContext,
+        };
+      }
+    }
+    variableContext['earned_hra'] = earnedHra;
+
+    // ─────────────────────────────────────────────────────────────
+    // 3c. Evaluate Earned Conveyance (Formula if configured, else ROUND((Actual Conveyance / 30) * Pay Days, 0))
+    // ─────────────────────────────────────────────────────────────
+    const convFormula = await this.getActiveFormula('conveyance', ctx.month, ctx.clientId);
+    const actualConv = ctx.actualConveyance || 0;
+    let earnedConveyance = actualConv > 0 && ctx.payableDays > 0 ? Math.round((actualConv / 30) * ctx.payableDays) : 0;
+    if (convFormula && convFormula.formulaText) {
+      formulaVersions['conveyance'] = convFormula.version;
+      const cRes = testFormula(convFormula.formulaText, variableContext);
+      if (cRes.success && cRes.result !== undefined) {
+        earnedConveyance = Math.round(cRes.result);
+        calculationDetails['conveyance'] = {
+          code: 'conveyance',
+          amount: earnedConveyance,
+          version: convFormula.version,
+          formulaText: convFormula.formulaText,
+          formulaName: convFormula.formulaName,
+          isAutoCalculated: true,
+          isOverridden: false,
+          eligible: true,
+          inputs: variableContext,
+        };
+      }
+    }
+    variableContext['earned_conveyance'] = earnedConveyance;
+
+    // ─────────────────────────────────────────────────────────────
     // 4. Evaluate Incentive Earnings: Incentive Rate Per Hour * Total Incentive Hours
     // ─────────────────────────────────────────────────────────────
     const incentiveFormula = await this.getActiveFormula('incentive', ctx.month, ctx.clientId);
@@ -660,8 +734,13 @@ export class FormulaExecutionEngine {
           formulaName: incentiveFormula.formulaName,
           isAutoCalculated: true,
           isOverridden: false,
-          eligible: incHours > 0,
-          reason: incHours <= 0 ? 'No incentive hours recorded' : undefined,
+          eligible: incHours !== 0,
+          reason:
+            incHours === 0
+              ? 'No incentive hours recorded'
+              : incHours < 0
+              ? `Signed incentive adjustment (${incHours}h)`
+              : undefined,
           inputs: {
             incentiveHours: incHours,
             incentiveRatePerHour: incRate,
@@ -736,7 +815,10 @@ export class FormulaExecutionEngine {
         } else {
           // Expression formula fallback
           const testRes = testFormula(bonusFormula.formulaText, variableContext);
-          bonusAmount = testRes.success ? Math.round(testRes.result || 0) : 0;
+          const rawBonusVal = testRes.result || 0;
+          bonusAmount = testRes.success
+            ? (bonusFormula.roundingRule === 'none' ? rawBonusVal : Math.round(rawBonusVal))
+            : 0;
           calculationDetails['statutory_bonus'] = {
             code: 'statutory_bonus',
             amount: bonusAmount,
@@ -763,6 +845,7 @@ export class FormulaExecutionEngine {
     let isAttOverridden = Boolean(ctx.isAttendanceBonusOverridden);
     let isAttAutoCalculated = !isAttOverridden;
     const mandatoryAttFormulaText = 'IF(payable_days >= 27, 750, IF(payable_days == 26, 500, 0))';
+    const activeAttFormulaText = attFormula?.formulaText?.trim() || mandatoryAttFormulaText;
 
     if (attFormula) {
       formulaVersions['attendance_bonus'] = attFormula.version;
@@ -774,7 +857,7 @@ export class FormulaExecutionEngine {
         code: 'attendance_bonus',
         amount: attBonusAmount,
         version: attFormula?.version ?? 1,
-        formulaText: mandatoryAttFormulaText,
+        formulaText: activeAttFormulaText,
         formulaName: attFormula?.formulaName ?? 'Attendance Bonus (Total Paid Days)',
         isAutoCalculated: false,
         isOverridden: true,
@@ -785,20 +868,29 @@ export class FormulaExecutionEngine {
     } else {
       isAttOverridden = false;
       isAttAutoCalculated = true;
-      attBonusAmount = calculateAttendanceBonusFromPaidDays(ctx.payableDays);
+      if (attFormula?.formulaText?.trim()) {
+        const attRes = testFormula(attFormula.formulaText, variableContext);
+        if (attRes.success && attRes.result !== undefined && Number.isFinite(attRes.result)) {
+          attBonusAmount = Math.max(0, Math.round(attRes.result));
+        } else {
+          attBonusAmount = calculateAttendanceBonusFromPaidDays(ctx.payableDays);
+        }
+      } else {
+        attBonusAmount = calculateAttendanceBonusFromPaidDays(ctx.payableDays);
+      }
 
       calculationDetails['attendance_bonus'] = {
         code: 'attendance_bonus',
         amount: attBonusAmount,
         version: attFormula?.version ?? 1,
-        formulaText: mandatoryAttFormulaText,
+        formulaText: activeAttFormulaText,
         formulaName: attFormula?.formulaName ?? 'Attendance Bonus (Total Paid Days)',
         isAutoCalculated: true,
         isOverridden: false,
         eligible: attBonusAmount > 0,
         reason:
           attBonusAmount === 0
-            ? `Total Paid Days (${ctx.payableDays}) <= 25: Attendance Bonus ₹0`
+            ? `Attendance Bonus ₹0 for Total Paid Days (${ctx.payableDays})`
             : undefined,
         inputs: {
           totalPaidDays: ctx.payableDays,
@@ -814,6 +906,8 @@ export class FormulaExecutionEngine {
       earnedDa,
       earnedOtherAllowance,
       earnedElWages,
+      earnedHra,
+      earnedConveyance,
       bonus: bonusAmount,
       incentive: incentiveAmount,
       attendanceBonus: attBonusAmount,
@@ -1047,6 +1141,8 @@ export class FormulaExecutionEngine {
       const earnedElWages = saved ? saved.earned_el_wages_paise / 100 : (workingDays > 0 && payableDays > 0 ? Math.round((actualElWages / workingDays) * payableDays) : 0);
       const earnedBasicPlusDa = earnedBasic + earnedDa;
 
+      const rateFormula = await this.getActiveFormula('rate_per_day', month, emp.current_client_id);
+      const incFormula = await this.getActiveFormula('incentive_rate_per_hour', month, emp.current_client_id);
       const dynamicRates = calculateReferenceRates({
         actualBasic,
         actualDa,
@@ -1056,7 +1152,20 @@ export class FormulaExecutionEngine {
         actualElWages,
         totalActual,
         scheduledWorkingDays: empMonthCal.scheduledWorkingDays,
+        ratePerDayFormula: rateFormula?.formulaText,
+        incentiveRateFormula: incFormula?.formulaText,
       });
+
+      const resolvedRatePerDay = rateFormula?.formulaText
+        ? dynamicRates.ratePerDay
+        : (saved as any)?.rate_per_day_paise > 0
+        ? (saved as any).rate_per_day_paise / 100
+        : dynamicRates.ratePerDay;
+      const resolvedIncentiveRatePerHour = incFormula?.formulaText
+        ? dynamicRates.incentiveRatePerHour
+        : (saved as any)?.incentive_rate_per_hour_paise > 0
+        ? (saved as any).incentive_rate_per_hour_paise / 100
+        : dynamicRates.incentiveRatePerHour;
 
       const employeeContext: EmployeeFormulaContext = {
         employeeId: emp.id,
@@ -1071,8 +1180,8 @@ export class FormulaExecutionEngine {
         actualOtherAllowance,
         actualElWages,
         totalActual,
-        ratePerDay: (saved as any)?.rate_per_day_paise > 0 ? (saved as any).rate_per_day_paise / 100 : dynamicRates.ratePerDay,
-        incentiveRatePerHour: (saved as any)?.incentive_rate_per_hour_paise > 0 ? (saved as any).incentive_rate_per_hour_paise / 100 : dynamicRates.incentiveRatePerHour,
+        ratePerDay: resolvedRatePerDay,
+        incentiveRatePerHour: resolvedIncentiveRatePerHour,
         incentiveHours: (saved && (saved as any).incentive_hours !== undefined && (saved as any).incentive_hours !== null) ? Number((saved as any).incentive_hours) : otHours,
         calendarDays: daysInMonth,
         scheduledWorkingDays: empMonthCal.scheduledWorkingDays,

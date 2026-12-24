@@ -13,6 +13,11 @@ import {
   type EffectivePayrollConfigSnapshot,
 } from '@/lib/payroll/statutoryConfigService';
 import {
+  resolveEffectivePtConfig,
+  evaluatePtSlabPaise,
+  type PtSlabPaise,
+} from './ptConfigService';
+import {
   resolveEmployeeStatutoryApplicability,
   type ApplicabilitySource,
 } from './applicability';
@@ -210,6 +215,7 @@ function evaluateDaySlab(days: number, slabs: DaySlab[]): number {
 
 export interface ParsedCompanySlabs {
   ptSlabs: PtSlab[];
+  ptSlabsPaise?: PtSlabPaise[];
   canteenSlabs: DaySlab[];
   serviceChargeSlabs: DaySlab[];
 }
@@ -390,9 +396,11 @@ export function calculatePayrollRowFromEarnings(
           : 0;
     }
 
-    // AH: Professional Tax (manual employee-wise input, or legacy slab if provided)
+    // AH: Professional Tax (manual employee-wise input, configured PT policy, or legacy slab fallback)
     if (manualPt !== null && manualPt >= 0) {
       professionalTax = roundNearest(manualPt);
+    } else if (preParsedSlabs?.ptSlabsPaise && preParsedSlabs.ptSlabsPaise.length > 0) {
+      professionalTax = evaluatePtSlabPaise(totalEarnings, preParsedSlabs.ptSlabsPaise);
     } else {
       let ptSlabs: PtSlab[];
       if (preParsedSlabs) {
@@ -835,7 +843,20 @@ export class PayrollProcessingEngine {
     const manualByEmp = new Map(manualRows.map((m) => [m.employee_id, m]));
 
     // 5. Evaluate eligibility per employee without inventing salary structures or calculating blocked rows
-    const parsedSlabs = config ? parseCompanySlabs(config) : undefined;
+    const ptPolicy = await resolveEffectivePtConfig(this.c, clientId, period);
+    const parsedSlabs: ParsedCompanySlabs | undefined = config
+      ? {
+          ...parseCompanySlabs(config),
+          ptSlabsPaise: ptPolicy.slabs.length > 0 ? ptPolicy.slabs : undefined,
+        }
+      : ptPolicy.slabs.length > 0
+      ? {
+          ptSlabs: [],
+          ptSlabsPaise: ptPolicy.slabs,
+          canteenSlabs: [],
+          serviceChargeSlabs: [],
+        }
+      : undefined;
     const seenEmps = new Set<string>();
     const rows: ProcessedPayrollEmployeeRow[] = [];
     let withSalaryStructure = 0;
@@ -915,7 +936,7 @@ export class PayrollProcessingEngine {
         config,
         m
           ? {
-              professionalTax: m.pt_paise !== undefined ? m.pt_paise / 100 : undefined,
+              professionalTax: m.pt_paise !== undefined && m.pt_paise !== null ? m.pt_paise / 100 : undefined,
               canteen: m.canteen_paise !== undefined ? m.canteen_paise / 100 : undefined,
               uniform: m.uniform_paise / 100,
               advance: m.advance_paise / 100,

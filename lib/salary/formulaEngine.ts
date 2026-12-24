@@ -18,13 +18,13 @@ export type ASTNode =
   | { type: 'unary'; op: '-' | '+'; expr: ASTNode }
   | {
       type: 'binary';
-      op: '+' | '-' | '*' | '/' | '%' | '>' | '<' | '>=' | '<=' | '==' | '!=';
+      op: '+' | '-' | '*' | '/' | '%' | '>' | '<' | '>=' | '<=' | '==' | '!=' | 'AND' | 'OR';
       left: ASTNode;
       right: ASTNode;
     }
   | {
       type: 'function';
-      name: 'MIN' | 'MAX' | 'IF' | 'ROUND' | 'FLOOR' | 'CEIL' | 'ABS';
+      name: 'MIN' | 'MAX' | 'IF' | 'ROUND' | 'FLOOR' | 'CEIL' | 'ABS' | 'AND' | 'OR';
       args: ASTNode[];
     };
 
@@ -70,6 +70,8 @@ export const APPROVED_COMPONENTS = [
   'ACTUAL_HRA',
   'ACTUAL_OTHER_ALLOWANCE',
   'ACTUAL_EL_WAGES',
+  'ACTUAL_CONVEYANCE',
+  'EARNED_CONVEYANCE',
   'TOTAL_ACTUAL',
   'RATE_PER_DAY',
   'INCENTIVE_RATE_PER_HOUR',
@@ -93,6 +95,12 @@ export interface FormulaVariableMeta {
   description: string;
   unit: 'INR' | 'INR/hr' | 'days' | 'hours' | 'percentage' | 'number';
   exampleValue: number;
+  dataType?: 'currency' | 'integer' | 'decimal' | 'percentage';
+  sourceModule?: 'Salary Master' | 'Attendance' | 'Work Calendar' | 'Monthly Earnings' | 'Reference Rates' | 'Formula Config';
+  sourceField?: string;
+  nullHandling?: string;
+  allowedOperations?: Array<'+' | '-' | '*' | '/' | 'compare'>;
+  validationRules?: string;
 }
 
 export const APPROVED_VARIABLES: FormulaVariableMeta[] = [
@@ -152,6 +160,14 @@ export const APPROVED_VARIABLES: FormulaVariableMeta[] = [
     description: 'Fixed contractual Earned Leave Wages defined in Salary Master',
     unit: 'INR',
     exampleValue: 500,
+  },
+  {
+    id: 'actual_conveyance',
+    label: 'Actual Conveyance',
+    category: 'master',
+    description: 'Fixed contractual Conveyance Allowance defined in Salary Master',
+    unit: 'INR',
+    exampleValue: 944,
   },
   {
     id: 'total_actual',
@@ -252,6 +268,26 @@ export const APPROVED_VARIABLES: FormulaVariableMeta[] = [
     description: 'Configured weekly off count in the monthly calendar (e.g. 4 or 5)',
     unit: 'days',
     exampleValue: 4,
+    dataType: 'integer',
+    sourceModule: 'Work Calendar',
+    sourceField: 'company_work_calendar_configs.weekly_off_count',
+    nullHandling: 'Defaults to actual Sundays in month',
+    allowedOperations: ['+', '-', '*', '/', 'compare'],
+    validationRules: '>= 0',
+  },
+  {
+    id: 'payroll_salary_divisor',
+    label: 'Payroll Salary Divisor',
+    category: 'attendance',
+    description: 'Manual proration divisor configured in Work Calendar (e.g. 26 or 30); falls back to Scheduled Working Days',
+    unit: 'days',
+    exampleValue: 26,
+    dataType: 'decimal',
+    sourceModule: 'Work Calendar',
+    sourceField: 'company_work_calendar_configs.payroll_salary_divisor',
+    nullHandling: 'Falls back to scheduled_working_days',
+    allowedOperations: ['+', '-', '*', '/', 'compare'],
+    validationRules: 'Must be > 0 when used as denominator',
   },
   {
     id: 'working_days',
@@ -376,6 +412,7 @@ export const KNOWN_COMPONENT_CODES = new Set([
   'hra',
   'other_allowance',
   'el_wages',
+  'conveyance',
   'attendance_bonus',
   'incentive',
   'statutory_bonus',
@@ -385,6 +422,7 @@ export const KNOWN_COMPONENT_CODES = new Set([
   'actual_hra',
   'actual_other_allowance',
   'actual_el_wages',
+  'actual_conveyance',
   'total_actual',
   'earned_basic',
   'earned_da',
@@ -392,6 +430,7 @@ export const KNOWN_COMPONENT_CODES = new Set([
   'earned_hra',
   'earned_other_allowance',
   'earned_el_wages',
+  'earned_conveyance',
   'calendar_days',
   'payable_days',
   'working_days',
@@ -409,6 +448,8 @@ export const KNOWN_COMPONENT_CODES = new Set([
   'ACTUAL_HRA',
   'ACTUAL_OTHER_ALLOWANCE',
   'ACTUAL_EL_WAGES',
+  'ACTUAL_CONVEYANCE',
+  'EARNED_CONVEYANCE',
   'TOTAL_ACTUAL',
   'EARNED_BASIC',
   'EARNED_DA',
@@ -445,6 +486,14 @@ const VARIABLE_ALIASES: Record<string, string> = {
   actualotherallowance: 'actual_other_allowance',
   'actual el wages': 'actual_el_wages',
   actualelwages: 'actual_el_wages',
+  'actual conveyance': 'actual_conveyance',
+  'actual conveyance allowance': 'actual_conveyance',
+  actualconveyance: 'actual_conveyance',
+  actual_conveyance: 'actual_conveyance',
+  'earned conveyance': 'earned_conveyance',
+  'earned conveyance allowance': 'earned_conveyance',
+  earnedconveyance: 'earned_conveyance',
+  earned_conveyance: 'earned_conveyance',
   'total actual': 'total_actual',
   totalactual: 'total_actual',
   'earned basic': 'earned_basic',
@@ -542,7 +591,7 @@ export interface BonusConfig {
   effectiveFrom?: string;
   effectiveTo?: string;
   wageCeilingPaise?: number | null;
-  roundingRule: 'nearest' | 'up' | 'down' | 'none';
+  roundingRule: 'nearest' | 'up' | 'down' | 'none' | '2dp';
   allowOverride: boolean;
 }
 
@@ -552,7 +601,7 @@ export interface ComponentFormulaDefinition {
   description?: string;
   variables: string[];
   bonusConfig?: BonusConfig;
-  roundingRule?: 'nearest' | 'up' | 'down' | 'none';
+  roundingRule?: 'nearest' | 'up' | 'down' | 'none' | '2dp';
   rateMultiplier?: number;
 }
 
@@ -777,7 +826,7 @@ interface Token {
   pos: number;
 }
 
-const APPROVED_FUNCTIONS = new Set(['MIN', 'MAX', 'IF', 'ROUND', 'FLOOR', 'CEIL', 'ABS']);
+const APPROVED_FUNCTIONS = new Set(['MIN', 'MAX', 'IF', 'ROUND', 'FLOOR', 'CEIL', 'ABS', 'AND', 'OR']);
 
 export function tokenize(input: string): Token[] {
   // Apply Global Human-Readable Formula Normalization first
@@ -827,6 +876,18 @@ export function tokenize(input: string): Token[] {
         i++;
       }
       const raw = expr.slice(start, i);
+      const upper = raw.toUpperCase();
+      // Support infix AND / OR when not followed by '('
+      let lookahead = i;
+      while (lookahead < expr.length && /\s/.test(expr[lookahead])) lookahead++;
+      if ((upper === 'AND' || upper === 'OR') && expr[lookahead] !== '(') {
+        tokens.push({
+          type: 'OP',
+          value: upper,
+          pos: start,
+        });
+        continue;
+      }
       tokens.push({
         type: 'IDENTIFIER',
         value: raw,
@@ -913,6 +974,30 @@ export class FormulaParser {
   }
 
   private parseExpression(): ASTNode {
+    return this.parseLogicalOr();
+  }
+
+  private parseLogicalOr(): ASTNode {
+    let node = this.parseLogicalAnd();
+    while (this.match('OP') && this.peek().value === 'OR') {
+      this.advance();
+      const right = this.parseLogicalAnd();
+      node = { type: 'binary', op: 'OR', left: node, right };
+    }
+    return node;
+  }
+
+  private parseLogicalAnd(): ASTNode {
+    let node = this.parseComparison();
+    while (this.match('OP') && this.peek().value === 'AND') {
+      this.advance();
+      const right = this.parseComparison();
+      node = { type: 'binary', op: 'AND', left: node, right };
+    }
+    return node;
+  }
+
+  private parseComparison(): ASTNode {
     let node = this.parseAdditive();
 
     while (
@@ -1078,6 +1163,15 @@ export function evaluateAST(node: ASTNode, variables: Record<string, number | un
       ) {
         return variables.scheduled_working_days ?? variables.SCHEDULED_WORKING_DAYS ?? variables.working_days ?? 26;
       }
+      if (varName === 'payroll_salary_divisor' || upper === 'PAYROLL_SALARY_DIVISOR' || upper === 'DIVISOR') {
+        return (
+          variables.payroll_salary_divisor ??
+          variables.PAYROLL_SALARY_DIVISOR ??
+          variables.scheduled_working_days ??
+          variables.SCHEDULED_WORKING_DAYS ??
+          26
+        );
+      }
       if (
         varName === 'payable_days' ||
         varName === 'pay_days' ||
@@ -1126,6 +1220,12 @@ export function evaluateAST(node: ASTNode, variables: Record<string, number | un
       if (varName === 'actual_el_wages') {
         return variables.actual_el_wages ?? variables.EL_WAGES ?? 0;
       }
+      if (varName === 'actual_conveyance' || upper === 'ACTUAL_CONVEYANCE') {
+        return variables.actual_conveyance ?? variables.ACTUAL_CONVEYANCE ?? variables.CONVEYANCE ?? 0;
+      }
+      if (varName === 'earned_conveyance' || upper === 'EARNED_CONVEYANCE') {
+        return variables.earned_conveyance ?? variables.EARNED_CONVEYANCE ?? 0;
+      }
       if (varName === 'rate_per_day' || upper === 'RATE_PER_DAY' || varName === 'daily_rate' || upper === 'DAILY_RATE') {
         return variables.rate_per_day ?? variables.RATE_PER_DAY ?? variables.daily_rate ?? variables.DAILY_RATE ?? 0;
       }
@@ -1169,6 +1269,17 @@ export function evaluateAST(node: ASTNode, variables: Record<string, number | un
     }
 
     case 'binary': {
+      if (node.op === 'AND') {
+        const l = evaluateAST(node.left, variables);
+        if (l === 0) return 0;
+        return evaluateAST(node.right, variables) !== 0 ? 1 : 0;
+      }
+      if (node.op === 'OR') {
+        const l = evaluateAST(node.left, variables);
+        if (l !== 0) return 1;
+        return evaluateAST(node.right, variables) !== 0 ? 1 : 0;
+      }
+
       const l = evaluateAST(node.left, variables);
       const r = evaluateAST(node.right, variables);
 
@@ -1206,12 +1317,20 @@ export function evaluateAST(node: ASTNode, variables: Record<string, number | un
     }
 
     case 'function': {
-      const evaluatedArgs = node.args.map((arg) => evaluateAST(arg, variables));
-
       if (node.name === 'IF') {
-        const condition = evaluatedArgs[0] !== 0;
-        return condition ? (evaluatedArgs[1] ?? 0) : (evaluatedArgs[2] ?? 0);
+        const condition = evaluateAST(node.args[0], variables) !== 0;
+        return condition
+          ? (node.args[1] ? evaluateAST(node.args[1], variables) : 0)
+          : (node.args[2] ? evaluateAST(node.args[2], variables) : 0);
       }
+      if (node.name === 'AND') {
+        return node.args.every((arg) => evaluateAST(arg, variables) !== 0) ? 1 : 0;
+      }
+      if (node.name === 'OR') {
+        return node.args.some((arg) => evaluateAST(arg, variables) !== 0) ? 1 : 0;
+      }
+
+      const evaluatedArgs = node.args.map((arg) => evaluateAST(arg, variables));
 
       if (node.name === 'MIN') {
         return Math.min(...evaluatedArgs);
@@ -1279,12 +1398,14 @@ export function detectCircularDependency(
 ): { hasCycle: boolean; cyclePath?: string[] } {
   const targetLower = targetComponentCode.toLowerCase();
   const varsLower = formulaVariables.map((v) => v.toLowerCase());
+  const selfAliases = new Set([targetLower, `earned_${targetLower}`]);
 
   // 1. Direct Self-Reference Check
-  if (varsLower.includes(targetLower)) {
+  const selfHit = varsLower.find((v) => selfAliases.has(v));
+  if (selfHit) {
     return {
       hasCycle: true,
-      cyclePath: [targetComponentCode, targetComponentCode],
+      cyclePath: [targetComponentCode, selfHit],
     };
   }
 
@@ -1335,9 +1456,47 @@ export interface FormulaValidationResult {
   valid: boolean;
   isValid: boolean;
   error?: string;
+  warnings?: string[];
   referencedVariables: string[];
   variables: string[];
   ast?: ASTNode;
+}
+
+export function detectDivideByZeroRisks(node: ASTNode): {
+  literalZeroError?: string;
+  warnings: string[];
+} {
+  const warnings: string[] = [];
+  let literalZeroError: string | undefined;
+
+  function walk(n: ASTNode, guardedZeroCheck: boolean) {
+    if (n.type === 'binary') {
+      if (n.op === '/' || n.op === '%') {
+        if (n.right.type === 'number' && n.right.value === 0) {
+          literalZeroError = 'Division by zero literal (/ 0) is not permitted.';
+        } else if (n.right.type === 'variable' && !guardedZeroCheck) {
+          warnings.push(
+            `Potential divide-by-zero risk when '${n.right.name}' is 0. Consider guarding with IF(${n.right.name} > 0, ..., 0).`
+          );
+        }
+      }
+      walk(n.left, guardedZeroCheck);
+      walk(n.right, guardedZeroCheck);
+    } else if (n.type === 'unary') {
+      walk(n.expr, guardedZeroCheck);
+    } else if (n.type === 'function') {
+      if (n.name === 'IF' && n.args.length >= 2) {
+        walk(n.args[0], guardedZeroCheck);
+        walk(n.args[1], true);
+        if (n.args[2]) walk(n.args[2], guardedZeroCheck);
+      } else {
+        n.args.forEach((arg) => walk(arg, guardedZeroCheck));
+      }
+    }
+  }
+
+  walk(node, false);
+  return { literalZeroError, warnings: Array.from(new Set(warnings)) };
 }
 
 type ParsedAstCacheEntry =
@@ -1472,9 +1631,22 @@ export function validateFormula(
     }
   }
 
+  const divRisk = detectDivideByZeroRisks(ast);
+  if (divRisk.literalZeroError) {
+    return {
+      valid: false,
+      isValid: false,
+      error: divRisk.literalZeroError,
+      warnings: divRisk.warnings,
+      referencedVariables: [...referenced],
+      variables: [...referenced],
+    };
+  }
+
   const okRes: FormulaValidationResult = {
     valid: true,
     isValid: true,
+    warnings: divRisk.warnings,
     referencedVariables: [...referenced],
     variables: [...referenced],
     ast,
@@ -1658,6 +1830,9 @@ export function evaluateBonusConfig(
   switch (config.roundingRule) {
     case 'nearest':
       roundedBonus = Math.round(rawBonus);
+      break;
+    case '2dp':
+      roundedBonus = Math.round(rawBonus * 100) / 100;
       break;
     case 'up':
       roundedBonus = Math.ceil(rawBonus);
